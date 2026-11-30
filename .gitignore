@@ -1,0 +1,8 @@
+# test and build outputs
+*.test
+*.out
+*.exe
+/bin/
+# editors
+.vscode/
+.idea/

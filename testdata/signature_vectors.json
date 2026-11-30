@@ -1,0 +1,114 @@
+{
+  "description": "Signature test vectors for purpleUMe webhooks. Every helper (Go, Node, Python) must produce `header` from (secrets, timestamp, body) and must accept `header` for each secret in `secrets`.",
+  "algorithm": "header = 't=<timestamp>' + for each secret: ',v1=' + lowercase_hex(HMAC-SHA256(key = the secret string as UTF-8 bytes including the 'whsec_' prefix, message = '<timestamp>.' + body bytes)). `body` below is the exact request body, encoded as UTF-8.",
+  "headerName": "Purpleume-Signature",
+  "toleranceSeconds": 300,
+  "vectors": [
+    {
+      "name": "single secret",
+      "secrets": [
+        "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE"
+      ],
+      "timestamp": 1763164800,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164800,v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f"
+    },
+    {
+      "name": "non-ASCII body (UTF-8 bytes are signed as sent)",
+      "secrets": [
+        "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE"
+      ],
+      "timestamp": 1763164801,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYF\",\"type\":\"participant.joined\",\"created\":1763164801,\"region\":\"sjc\",\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"room\":{\"name\":\"会議室 A\",\"sid\":\"rm_01JCM4T8Z2Q0V7N3K5R9XB6DYE\"},\"participant\":{\"sid\":\"pa_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"identity\":\"user-42\",\"name\":\"Zoë 🎥\"}}}",
+      "header": "t=1763164801,v1=83fcce172f055558762276aab1e60d62c674dfdc8b5eed7ccc0b03cb501bba5c"
+    },
+    {
+      "name": "rotation overlap: new secret first, then the previous one",
+      "secrets": [
+        "whsec_dGhpcy1pcy1hLXRlc3Qtb25seS1zZWNyZXQtMDAwMDE",
+        "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE"
+      ],
+      "timestamp": 1763164802,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164802,v1=055dfb3832b537e4d270ead47cc78bd94f80759e05853624da28d0061e59b9aa,v1=a44af2fd3eaa00222c03f1361b70403a8b1fed9595ad8cfacc6657b03fec8ae6"
+    },
+    {
+      "name": "empty body",
+      "secrets": [
+        "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE"
+      ],
+      "timestamp": 1763164803,
+      "body": "",
+      "header": "t=1763164803,v1=e380d6c8958c6aa46e8433e83274d173e8b9641d0b3754b79e9f70fdc958c3bf"
+    },
+    {
+      "name": "body with trailing newline and escaped characters",
+      "secrets": [
+        "whsec_dGhpcy1pcy1hLXRlc3Qtb25seS1zZWNyZXQtMDAwMDE"
+      ],
+      "timestamp": 1893456000,
+      "body": "{\"data\":{\"metadata\":\"line1\nline2 \\\"quoted\\\" \\ /\"}}\n",
+      "header": "t=1893456000,v1=2e4da5ea1661f18d8f9b578117fa92d78b343a27f2515c2ca94ad0f9341a569c"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "wrong secret",
+      "secret": "whsec_dGhpcy1pcy1hLXRlc3Qtb25seS1zZWNyZXQtMDAwMDE",
+      "timestamp": 1763164800,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164800,v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f",
+      "error": "mismatch"
+    },
+    {
+      "name": "body changed by one byte",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE",
+      "timestamp": 1763164800,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a Test event from purpleUMe.\"}}",
+      "header": "t=1763164800,v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f",
+      "error": "mismatch"
+    },
+    {
+      "name": "timestamp in header changed",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE",
+      "timestamp": 1763164800,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164801,v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f",
+      "error": "mismatch"
+    },
+    {
+      "name": "verified 301 seconds after t",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE",
+      "timestamp": 1763164800,
+      "verifyAt": 1763165101,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164800,v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f",
+      "error": "expired"
+    },
+    {
+      "name": "verified 301 seconds before t",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE",
+      "timestamp": 1763164800,
+      "verifyAt": 1763164499,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164800,v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f",
+      "error": "expired"
+    },
+    {
+      "name": "no v1 value",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE",
+      "timestamp": 1763164800,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "t=1763164800",
+      "error": "format"
+    },
+    {
+      "name": "no timestamp",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwXz0oG5uT1vE",
+      "timestamp": 1763164800,
+      "body": "{\"id\":\"evt_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"type\":\"webhook.test\",\"created\":1763164800,\"region\":null,\"project\":\"prj_01JCM4T8Z2Q0V7N3K5R9XB6DYE\",\"apiVersion\":\"2026-11-15\",\"data\":{\"message\":\"This is a test event from purpleUMe.\"}}",
+      "header": "v1=ceb507ba671e22e061b33b127fa2a01cc7d5be9e103f440b28f99615aba6c56f",
+      "error": "format"
+    }
+  ]
+}
