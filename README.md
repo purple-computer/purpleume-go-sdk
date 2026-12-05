@@ -1,5 +1,7 @@
 # purpleUMe server SDK for Go
 
+> **HS256 tokens are no longer accepted (since 2026-12-05).** Do not use `WithAlgorithm(purpleume.AlgHS256)`; the default, EdDSA, works. The next release removes the option.
+
 Server SDK for [purpleUMe](https://purpleume.com), real-time video with built-in video moderation.
 
 It does three things, none of which touch media:
@@ -337,7 +339,8 @@ produces exactly the bytes the purpleUMe server and the Node and Python SDKs pro
 order, same JSON escaping). `Name` and `Metadata` must be valid UTF-8.
 
 `minter.WithAlgorithm(purpleume.AlgHS256)` signs the legacy HS256 format (HMAC-SHA256 with
-`verifyKey`). The platform accepts it only during a transition period; use the default.
+`verifyKey`). **The platform no longer accepts it (since 2026-12-05): such tokens are refused when
+joining a room.** Use the default.
 
 ## Development
 
