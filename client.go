@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the version of this SDK.
-const Version = "0.1.0-beta.0"
+const Version = "0.1.0-beta.1"
 
 // Client defaults.
 const (
@@ -79,15 +79,24 @@ func WithBaseURL(base string) Option {
 
 // WithHTTPClient sets the http.Client used for every request (default: a new
 // client with default transport). Its Timeout, if set, applies in addition to WithTimeout.
+// The client is copied and the copy does not follow redirects (its CheckRedirect
+// is replaced), so the API secret is never sent on to another URL; hc itself is
+// not changed.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) error {
 		if hc == nil {
 			return invalid("httpClient", "must not be nil")
 		}
-		c.hc = hc
+		cp := *hc
+		c.hc = &cp
 		return nil
 	}
 }
+
+// noRedirect makes the client return a 3xx response as it is instead of
+// following it: net/http would send the Authorization header on to the same
+// host or a subdomain, over plain http too. The Node and Python SDKs do the same.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // WithTimeout sets the time limit of one attempt (default 30 s). The context
 // passed to a call bounds the whole call including retries.
@@ -155,6 +164,7 @@ func NewClient(apiSecret string, opts ...Option) (*Client, error) {
 	if c.hc == nil {
 		c.hc = &http.Client{}
 	}
+	c.hc.CheckRedirect = noRedirect
 	u, err := url.Parse(c.baseURL)
 	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return nil, invalid("baseURL", "must be an absolute URL without query, fragment or credentials")
@@ -252,6 +262,10 @@ func (c *Client) do(ctx context.Context, cl call) error {
 	for attempt := 0; ; attempt++ {
 		status, header, body, err := c.attempt(ctx, cl, target, payload)
 		last := attempt >= c.maxRetries
+		if errors.Is(err, errResponseTooLarge) {
+			// Not retried: the same request gets the same answer.
+			return invalidResponse(status, header, fmt.Sprintf("the response of %s %s is larger than %d bytes", cl.method, cl.path, maxResponseBody), nil)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				// The caller gave up; do not dress it up as a network error.
@@ -270,7 +284,7 @@ func (c *Client) do(ctx context.Context, cl call) error {
 				return nil
 			}
 			if err := json.Unmarshal(body, cl.out); err != nil {
-				return fmt.Errorf("purpleume: decode response of %s %s: %w", cl.method, cl.path, err)
+				return invalidResponse(status, header, fmt.Sprintf("the response of %s %s is not the JSON the API documents", cl.method, cl.path), err)
 			}
 			return nil
 		}
@@ -295,7 +309,8 @@ func (c *Client) do(ctx context.Context, cl call) error {
 			return apiErr
 		}
 		if err := c.sleep(ctx, wait); err != nil {
-			return apiErr
+			// The caller gave up while waiting: report that, as the other paths do.
+			return fmt.Errorf("purpleume: %s %s: %w", cl.method, cl.path, err)
 		}
 	}
 }
@@ -330,9 +345,19 @@ func (c *Client) attempt(ctx context.Context, cl call, target string, payload []
 		return 0, nil, nil, err
 	}
 	if len(body) > maxResponseBody {
-		return 0, nil, nil, errors.New("response body is too large")
+		return resp.StatusCode, resp.Header, nil, errResponseTooLarge
 	}
 	return resp.StatusCode, resp.Header, body, nil
+}
+
+// errResponseTooLarge is what attempt returns for a body over maxResponseBody.
+var errResponseTooLarge = errors.New("response body is too large")
+
+// invalidResponse is the error for a response the SDK cannot read: a 2xx
+// that is not the documented JSON, or a body over maxResponseBody. It is an
+// *APIError with CodeInvalidResponse, as in the Node and Python SDKs.
+func invalidResponse(status int, header http.Header, message string, cause error) *APIError {
+	return &APIError{Code: CodeInvalidResponse, Message: message, Status: status, RequestID: header.Get("X-Request-Id"), cause: cause}
 }
 
 func parseAPIError(status int, header http.Header, body []byte) *APIError {

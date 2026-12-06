@@ -38,15 +38,9 @@ const (
 	maxTokenLen     = 16 << 10
 )
 
-// Token signing algorithms (the JWS "alg").
-const (
-	// AlgEdDSA signs with the Ed25519 key derived from the API secret. The
-	// default: media servers hold only the public key.
-	AlgEdDSA = "EdDSA"
-	// AlgHS256 is the legacy format (HMAC-SHA256 with the verify key). The
-	// platform accepts it only during a transition period.
-	AlgHS256 = "HS256"
-)
+// AlgEdDSA is the JWS "alg" of connection tokens: Ed25519 with the key derived
+// from the API secret. Media servers hold only the public key.
+const AlgEdDSA = "EdDSA"
 
 // TrackSource names what a track carries.
 type TrackSource string
@@ -64,7 +58,7 @@ var (
 	regionRe   = regexp.MustCompile(`^([a-z]{3}[0-9]?|global)$`)
 	// pum_sk_<ULID of the key id>_<random>. The random part is base64url and
 	// may itself contain "_"; the ULID has a fixed length, so the split is unambiguous.
-	secretRe = regexp.MustCompile(`^pum_sk_([0-7][0-9A-HJKMNP-TV-Z]{25})_[A-Za-z0-9_-]+$`)
+	secretRe = regexp.MustCompile(`^pum_sk_([0-7][0-9A-HJKMNP-TV-Z]{25})_[A-Za-z0-9_-]{43}$`)
 )
 
 // ValidRoom reports whether s is a legal room name.
@@ -87,6 +81,9 @@ type Grants struct {
 	// Sources the participant may publish. nil = every source. An empty,
 	// non-nil slice = no source at all; it is kept on the wire.
 	Sources []TrackSource `json:"sources,omitzero"`
+	// Message allows sending messages to the room. Receiving them needs no
+	// grant.
+	Message *bool `json:"message,omitempty"`
 }
 
 // Claims is the payload of a connection token. The field order is the wire
@@ -159,8 +156,9 @@ type TokenOptions struct {
 	TTL time.Duration
 	// Grants restricts what the participant may do. nil allows everything.
 	Grants *Grants
-	// Moderation overrides the project's moderation default for this
-	// participant's video. nil leaves the default.
+	// Moderation for this participant's video: true turns it on even where
+	// the project's setting is off; false turns it off only if the project
+	// allows token overrides. nil leaves the project's setting.
 	Moderation *bool
 	// MaxResolution is the room's maximum resolution: ResolutionAudio,
 	// Resolution720p (the default when empty), Resolution1080p (Business plan)
@@ -184,14 +182,12 @@ type TokenOptions struct {
 // TokenMinter signs connection tokens locally, without a network call.
 type TokenMinter struct {
 	keyID      string
-	alg        string
-	verifyKey  []byte
 	signingKey ed25519.PrivateKey
 	err        error
 }
 
 // NewTokenMinter prepares a minter for an API key secret ("pum_sk_...").
-// It signs with EdDSA (Ed25519); see WithAlgorithm for the legacy HS256.
+// It signs with EdDSA (Ed25519).
 // A malformed secret is reported by the first Mint or Sign call, so the
 // constructor can be chained: purpleume.NewTokenMinter(secret).Mint(opts).
 func NewTokenMinter(apiSecret string) *TokenMinter {
@@ -199,24 +195,8 @@ func NewTokenMinter(apiSecret string) *TokenMinter {
 	if err != nil {
 		return &TokenMinter{err: err}
 	}
-	vk := DeriveVerifyKey(apiSecret)
-	return &TokenMinter{keyID: keyID, alg: AlgEdDSA, verifyKey: vk, signingKey: deriveSigningKey(vk)}
+	return &TokenMinter{keyID: keyID, signingKey: DeriveSigningKey(apiSecret)}
 }
-
-// WithAlgorithm returns a copy of the minter that signs with alg: AlgEdDSA
-// (the default) or AlgHS256 (legacy, accepted by the platform only during a
-// transition period). Another value makes Mint and Sign fail.
-func (m *TokenMinter) WithAlgorithm(alg string) *TokenMinter {
-	c := *m
-	if c.err == nil && alg != AlgEdDSA && alg != AlgHS256 {
-		c.err = invalid("alg", `must be "EdDSA" or "HS256"`)
-	}
-	c.alg = alg
-	return &c
-}
-
-// Algorithm returns the JWS algorithm the minter signs with.
-func (m *TokenMinter) Algorithm() string { return m.alg }
 
 // PublicKey returns the Ed25519 public key that verifies the minter's EdDSA
 // tokens (what the platform's media servers hold), or nil for a malformed
@@ -305,20 +285,13 @@ func (m *TokenMinter) Sign(c Claims) (string, error) {
 		return "", err
 	}
 	// The key id is "key_" + ULID, so it needs no JSON escaping.
-	header := `{"alg":"` + m.alg + `","typ":"JWT","kid":"` + c.KeyID + `"}`
+	header := `{"alg":"` + AlgEdDSA + `","typ":"JWT","kid":"` + c.KeyID + `"}`
 	payload, err := encodeJSON(c)
 	if err != nil {
 		return "", fmt.Errorf("purpleume: encode claims: %w", err)
 	}
 	signingInput := b64.EncodeToString([]byte(header)) + "." + b64.EncodeToString(payload)
-	var sig []byte
-	if m.alg == AlgHS256 {
-		mac := hmac.New(sha256.New, m.verifyKey)
-		mac.Write([]byte(signingInput))
-		sig = mac.Sum(nil)
-	} else {
-		sig = ed25519.Sign(m.signingKey, []byte(signingInput))
-	}
+	sig := ed25519.Sign(m.signingKey, []byte(signingInput))
 	return signingInput + "." + b64.EncodeToString(sig), nil
 }
 
@@ -337,19 +310,28 @@ func KeyIDFromSecret(apiSecret string) (string, error) {
 	return "key_" + m[1], nil
 }
 
-// DeriveVerifyKey returns HMAC-SHA256(key = secret, message = "rtc-token-v1"):
-// the key of legacy HS256 tokens, and the input of DeriveSigningKey.
-func DeriveVerifyKey(apiSecret string) []byte {
+// DeriveTokenKeyMaterial returns HMAC-SHA256(key = secret, message = "rtc-token-v1"):
+// the input of DeriveSigningKey. It is as secret as the API secret itself:
+// whoever has it can sign tokens. It does not verify anything; to verify a
+// token, use DerivePublicKey.
+func DeriveTokenKeyMaterial(apiSecret string) []byte {
 	m := hmac.New(sha256.New, []byte(apiSecret))
 	m.Write([]byte(deriveLabel))
 	return m.Sum(nil)
 }
 
+// DeriveVerifyKey is the old name of DeriveTokenKeyMaterial. Despite the name,
+// its result signs tokens and must be kept secret.
+//
+// Deprecated: use DeriveTokenKeyMaterial. DeriveVerifyKey will be removed in a
+// later version.
+func DeriveVerifyKey(apiSecret string) []byte { return DeriveTokenKeyMaterial(apiSecret) }
+
 // DeriveSigningKey returns the Ed25519 private key connection tokens are
-// signed with: its seed is HMAC-SHA256(key = DeriveVerifyKey(secret),
+// signed with: its seed is HMAC-SHA256(key = DeriveTokenKeyMaterial(secret),
 // message = "rtc-token-ed25519-v1") (docs/protocol.md 2.1).
 func DeriveSigningKey(apiSecret string) ed25519.PrivateKey {
-	return deriveSigningKey(DeriveVerifyKey(apiSecret))
+	return deriveSigningKey(DeriveTokenKeyMaterial(apiSecret))
 }
 
 func deriveSigningKey(verifyKey []byte) ed25519.PrivateKey {

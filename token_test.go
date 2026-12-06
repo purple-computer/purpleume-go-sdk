@@ -16,17 +16,15 @@ import (
 )
 
 type tokenVector struct {
-	Name         string `json:"name"`
-	Secret       string `json:"secret"`
-	VerifyKeyHex string `json:"verifyKeyHex,omitempty"`
-	SeedHex      string `json:"ed25519SeedHex,omitempty"`
-	PublicKey    string `json:"publicKey,omitempty"`
-	Claims       Claims `json:"claims"`
-	HeaderJSON   string `json:"headerJson,omitempty"`
-	PayloadJSON  string `json:"payloadJson"`
-	Token        string `json:"token"`
-	HS256Header  string `json:"hs256HeaderJson,omitempty"`
-	HS256Token   string `json:"hs256Token,omitempty"`
+	Name           string `json:"name"`
+	Secret         string `json:"secret"`
+	KeyMaterialHex string `json:"keyMaterialHex,omitempty"`
+	SeedHex        string `json:"ed25519SeedHex,omitempty"`
+	PublicKey      string `json:"publicKey,omitempty"`
+	Claims         Claims `json:"claims"`
+	HeaderJSON     string `json:"headerJson,omitempty"`
+	PayloadJSON    string `json:"payloadJson"`
+	Token          string `json:"token"`
 }
 
 type tokenVectorFile struct {
@@ -53,9 +51,13 @@ func loadTokenVectors(t *testing.T, name string) tokenVectorFile {
 // checkVector asserts that the SDK reproduces a vector byte for byte.
 func checkVector(t *testing.T, v tokenVector) {
 	t.Helper()
-	if v.VerifyKeyHex != "" {
-		if got := hex.EncodeToString(DeriveVerifyKey(v.Secret)); got != v.VerifyKeyHex {
-			t.Errorf("verify key = %s, want %s", got, v.VerifyKeyHex)
+	if v.KeyMaterialHex != "" {
+		if got := hex.EncodeToString(DeriveTokenKeyMaterial(v.Secret)); got != v.KeyMaterialHex {
+			t.Errorf("key material = %s, want %s", got, v.KeyMaterialHex)
+		}
+		// The deprecated name gives the same bytes.
+		if got := hex.EncodeToString(DeriveVerifyKey(v.Secret)); got != v.KeyMaterialHex {
+			t.Errorf("DeriveVerifyKey = %s, want %s", got, v.KeyMaterialHex)
 		}
 	}
 	if v.SeedHex != "" {
@@ -92,15 +94,6 @@ func checkVector(t *testing.T, v tokenVector) {
 	sig, _ := b64.DecodeString(parts[2])
 	if !ed25519.Verify(m.PublicKey(), []byte(parts[0]+"."+parts[1]), sig) {
 		t.Errorf("signature does not verify with the public key")
-	}
-	if v.HS256Token != "" {
-		hs, err := m.WithAlgorithm(AlgHS256).Sign(v.Claims)
-		if err != nil {
-			t.Fatalf("Sign HS256: %v", err)
-		}
-		if hs != v.HS256Token {
-			t.Errorf("hs256 token mismatch\n got %s\nwant %s", hs, v.HS256Token)
-		}
 	}
 	d, err := DecodeToken(got)
 	if err != nil {
@@ -202,12 +195,8 @@ func TestExtraTokenVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", v.Name, err)
 			}
-			hs, err := NewTokenMinter(v.Secret).WithAlgorithm(AlgHS256).Sign(v.Claims)
-			if err != nil {
-				t.Fatalf("%s: %v", v.Name, err)
-			}
 			payload, _ := b64.DecodeString(strings.Split(tok, ".")[1])
-			v.Token, v.PayloadJSON, v.HS256Token = tok, string(payload), hs
+			v.Token, v.PayloadJSON = tok, string(payload)
 			f.Vectors = append(f.Vectors, v)
 		}
 		out, err := json.MarshalIndent(f, "", "  ")
@@ -412,6 +401,8 @@ func TestBadSecretNeverEchoed(t *testing.T) {
 		"pum_sk_81JCM4T8Z2Q0V7N3K5R9XB6DYE_SUPERSECRETVALUE", // ULID overflow (first char > 7)
 		"pum_sk_01JCM4T8Z2Q0V7N3K5R9XB6DY_SUPERSECRETVALUE",  // ULID too short
 		"pum_sk_01JCM4T8Z2Q0V7N3K5R9XB6DYE_SUPER SECRET",
+		"pum_sk_01JCM4T8Z2Q0V7N3K5R9XB6DYE_SUPERSECRETAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",   // random part of 42 characters (the server's is 43)
+		"pum_sk_01JCM4T8Z2Q0V7N3K5R9XB6DYE_SUPERSECRETAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", // random part of 44 characters
 	} {
 		m := NewTokenMinter(secret)
 		_, err := m.Mint(TokenOptions{Room: "r", Identity: "u", Region: "sjc"})
@@ -463,28 +454,13 @@ func TestDecodeTokenMalformed(t *testing.T) {
 	}
 }
 
-func TestWithAlgorithm(t *testing.T) {
-	m := NewTokenMinter(extraSecret)
-	if m.Algorithm() != AlgEdDSA {
-		t.Fatalf("default algorithm = %s", m.Algorithm())
-	}
-	hs := m.WithAlgorithm(AlgHS256)
-	if hs.Algorithm() != AlgHS256 || m.Algorithm() != AlgEdDSA {
-		t.Fatal("WithAlgorithm must return a copy")
-	}
-	opts := TokenOptions{Room: "standup", Identity: "user-42", Region: "sjc", JTI: "j1", Now: time.Unix(1794700800, 0)}
-	tok, err := hs.Mint(opts)
+func TestMintSignsEdDSA(t *testing.T) {
+	tok, err := NewTokenMinter(extraSecret).Mint(TokenOptions{Room: "standup", Identity: "user-42"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := DecodeToken(tok); d == nil || d.Header.Alg != "HS256" {
-		t.Fatalf("legacy header: %+v", d)
-	}
-	if _, err := m.WithAlgorithm("none").Mint(opts); err == nil {
-		t.Fatal("alg none accepted")
-	}
-	if _, err := m.WithAlgorithm("RS256").Mint(opts); err == nil {
-		t.Fatal("alg RS256 accepted")
+	if d, _ := DecodeToken(tok); d == nil || d.Header.Alg != AlgEdDSA {
+		t.Fatalf("header: %+v", d)
 	}
 	if NewTokenMinter("nope").PublicKey() != nil {
 		t.Fatal("public key of a malformed secret")

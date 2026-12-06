@@ -24,9 +24,15 @@ const (
 	CodePaymentMethodRequired = "payment_method_required"
 	CodeWebhookDisabled       = "webhook_disabled"
 	CodeInternal              = "internal"
+	CodeUnavailable           = "unavailable"
 	// CodeUnknown is used when an error response carries no error envelope
 	// (for example a proxy's HTML error page) and the status maps to no code.
 	CodeUnknown = "unknown"
+	// CodeInvalidResponse is used when the SDK cannot read a response: a 2xx
+	// whose body is not the JSON the API documents, or a body larger than
+	// 16 MiB. APIError.Status is the response's status. Like CodeUnknown, it
+	// is not one of ErrorCodes.
+	CodeInvalidResponse = "invalid_response"
 )
 
 // ErrorCodes returns every documented REST error code, in the order of the
@@ -36,7 +42,7 @@ func ErrorCodes() []string {
 		CodeInvalidRequest, CodeUnauthorized, CodeForbidden, CodeAccountSuspended,
 		CodeNotFound, CodeRateLimited, CodeLimitExceeded, CodeRegionUnknown,
 		CodeRegionAtCapacity, CodeModerationUnavailable, CodePlanResolutionLimit, CodePaymentMethodRequired,
-		CodeWebhookDisabled, CodeInternal,
+		CodeWebhookDisabled, CodeInternal, CodeUnavailable,
 	}
 }
 
@@ -63,7 +69,13 @@ type APIError struct {
 	RequestID string
 	// RetryAfter is how long the server asked to wait (429, sometimes 503). Zero if not given.
 	RetryAfter time.Duration
+
+	cause error // why the response could not be read (CodeInvalidResponse)
 }
+
+// Unwrap returns why the response could not be read (for example the
+// *json.SyntaxError behind CodeInvalidResponse), or nil.
+func (e *APIError) Unwrap() error { return e.cause }
 
 func (e *APIError) Error() string {
 	s := fmt.Sprintf("purpleume: %s (HTTP %d): %s", e.Code, e.Status, e.Message)

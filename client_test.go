@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -202,6 +203,11 @@ func TestOperations(t *testing.T) {
 				return c.Participants.Remove(ctx, "standup", "user-42", &RemoveParticipantParams{Region: "sjc", Ban: true})
 			},
 			"DELETE", "/v1/rooms/standup/participants/user-42", "ban=true&region=sjc", ""},
+		{"sendMessage", 204, "",
+			func(c *Client) error {
+				return c.Rooms.SendMessage(ctx, "standup", SendMessageRequest{Payload: "日本", Topic: "agent.state", To: []string{"user-42"}}, &RegionParams{Region: "sjc"})
+			},
+			"POST", "/v1/rooms/standup/messages", "region=sjc", `{"payload":"日本","topic":"agent.state","to":["user-42"]}`},
 		{"muteParticipant", 204, "",
 			func(c *Client) error {
 				return c.Participants.Mute(ctx, "standup", "user-42",
@@ -613,10 +619,52 @@ func TestErrorMapping(t *testing.T) {
 		t.Errorf("APIError = %+v", apiErr)
 	}
 
-	// A 2xx that is not JSON is an error, not a zero value.
-	_, c = newStub(t, reply{status: 200, body: "<html>"})
-	if _, err = c.Rooms.Get(ctx, "standup", nil); err == nil || errors.As(err, &apiErr) {
+	// A 2xx that is not JSON is an error, not a zero value: an *APIError
+	// with CodeInvalidResponse, as in the Node and Python SDKs.
+	s, c = newStub(t, reply{status: 200, body: "<html>", header: map[string]string{"X-Request-Id": "req_html"}})
+	_, err = c.Rooms.Get(ctx, "standup", nil)
+	var syntax *json.SyntaxError
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeInvalidResponse || apiErr.Status != 200 || apiErr.RequestID != "req_html" || !errors.As(err, &syntax) {
 		t.Errorf("undecodable body: %v", err)
+	}
+	if IsKnownErrorCode(CodeInvalidResponse) {
+		t.Error("CodeInvalidResponse is not a code of the API")
+	}
+	if n := len(s.requests()); n != 1 {
+		t.Errorf("undecodable body: %d requests, want 1", n)
+	}
+}
+
+func TestResponseTooLarge(t *testing.T) {
+	big := strings.Repeat("x", maxResponseBody+1)
+	// Not retried, though a 503 of a GET otherwise is.
+	s, c := newStub(t, reply{status: 503, body: big, header: map[string]string{"X-Request-Id": "req_big"}}, reply{status: 200, body: `{"name":"standup"}`})
+	waits := noWait(c)
+	_, err := c.Rooms.Get(ctx, "standup", nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeInvalidResponse || apiErr.Status != 503 || apiErr.RequestID != "req_big" {
+		t.Errorf("too large: %v", err)
+	}
+	if n := len(s.requests()); n != 1 || len(*waits) != 0 {
+		t.Errorf("too large: %d requests, waits %v; want 1 and none", n, *waits)
+	}
+}
+
+func TestCancelWhileWaitingForRetryAfter(t *testing.T) {
+	// The caller's context ends during the 429 wait: the error is the
+	// context's, as on the other paths, not the 429.
+	limited := reply{status: 429, header: map[string]string{"Retry-After": "7"},
+		body: `{"error":{"code":"rate_limited","message":"Too many requests."}}`}
+	_, c := newStub(t, limited, limited)
+	cctx, cancel := context.WithCancel(ctx)
+	c.sleep = func(ctx context.Context, d time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+	_, err := c.Rooms.Get(cctx, "standup", nil)
+	var apiErr *APIError
+	if !errors.Is(err, context.Canceled) || errors.As(err, &apiErr) {
+		t.Errorf("error = %v, want context.Canceled", err)
 	}
 }
 
@@ -697,6 +745,9 @@ func TestServerErrorRetryPolicy(t *testing.T) {
 			_, err := c.Tokens.Create(ctx, TokenRequest{Room: "r", Identity: "u"})
 			return err
 		}, 3},
+		{"POST message", func(c *Client) error {
+			return c.Rooms.SendMessage(ctx, "r", SendMessageRequest{Payload: "x"}, nil)
+		}, 1},
 		{"POST mute (safe)", func(c *Client) error {
 			return c.Participants.Mute(ctx, "r", "u", MuteParticipantRequest{Muted: true}, nil)
 		}, 3},
@@ -983,5 +1034,91 @@ func TestTokenRequestMatchesServerShape(t *testing.T) {
 	if server.TTL == nil || *server.TTL != 60 || server.Grants == nil || len(server.Grants.Sources) != 1 ||
 		server.MaxResolution != "1080p" || server.ModerationMode != "fixed" {
 		t.Errorf("decoded = %+v", server)
+	}
+}
+
+func TestDecodeNewServerFields(t *testing.T) {
+	var p Participant
+	if err := json.Unmarshal([]byte(`{"sid":"pa_1","identity":"u","joinedAt":"2026-11-15T10:00:00Z","tracks":[
+		{"sid":"tr_1","kind":"video","source":"camera","muted":false,"layers":[{"rid":"q","width":320,"height":180,"active":true},{"rid":"f","active":false}]},
+		{"sid":"tr_2","kind":"audio","source":"microphone","muted":false}]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if l := p.Tracks[0].Layers; len(l) != 2 || l[0] != (TrackLayer{RID: "q", Width: 320, Height: 180, Active: true}) || l[1] != (TrackLayer{RID: "f"}) {
+		t.Errorf("layers = %+v", l)
+	}
+	if p.Tracks[1].Layers != nil {
+		t.Errorf("audio layers = %+v", p.Tracks[1].Layers)
+	}
+
+	var f FreeTier
+	if err := json.Unmarshal([]byte(`{"participantMinutesUsed":1,"moderationMinutesUsed":0,"usedUsd":"350.00","allowanceUsd":"300.00",
+		"baseAllowanceUsd":"100.00","alphaCreditUsd":"200.00","creditsAvailableUsd":"50.00","creditsUsedUsd":"0.00",
+		"billableUsd":"0.00","spendingLimitUsd":"500.00","spendingLimitReached":true,"allowanceExceeded":false,
+		"pro":true,"plan":"business","planCreditUsd":"200.00","planCreditUsedUsd":"50.00"}`), &f); err != nil {
+		t.Fatal(err)
+	}
+	want := FreeTier{ParticipantMinutesUsed: 1, UsedUSD: "350.00", AllowanceUSD: "300.00", BaseAllowanceUSD: "100.00",
+		AlphaCreditUSD: "200.00", CreditsAvailableUSD: "50.00", CreditsUsedUSD: "0.00", BillableUSD: "0.00",
+		SpendingLimitUSD: "500.00", SpendingLimitReached: true, Pro: true, Plan: "business",
+		PlanCreditUSD: "200.00", PlanCreditUsedUSD: "50.00"}
+	if f != want {
+		t.Errorf("free tier = %+v", f)
+	}
+
+	var s ModerationSettings
+	if err := json.Unmarshal([]byte(`{"enabled":true,"mode":"auto","actions":{},"failMode":"open","allowTokenOverride":false,
+		"allowRemoteProcessing":true,"allowDistillation":true,"allowExternalProcessing":true}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.AllowDistillation {
+		t.Errorf("settings = %+v", s)
+	}
+	b, err := json.Marshal(ModerationSettingsPatch{AllowDistillation: Ptr(false)})
+	if err != nil || string(b) != `{"allowDistillation":false}` {
+		t.Errorf("patch = %s, %v", b, err)
+	}
+}
+
+// A 3xx is returned as an error and not followed: net/http would send the
+// Authorization header on to the same host or a subdomain, over plain http too.
+// The same holds for a client given with WithHTTPClient, which is not changed.
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var leaked atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leaked.Add(1)
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"data":[],"nextCursor":null}`))
+	}))
+	t.Cleanup(target.Close)
+	for _, status := range []int{301, 302, 307, 308} {
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+r.URL.Path, status)
+		}))
+		given := &http.Client{}
+		for name, opts := range map[string][]Option{
+			"default":        {WithBaseURL(redirector.URL)},
+			"WithHTTPClient": {WithBaseURL(redirector.URL), WithHTTPClient(given)},
+		} {
+			c, err := NewClient(testSecret, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			noWait(c)
+			if _, err := c.Rooms.List(ctx, nil); err == nil {
+				t.Errorf("%d %s: a redirect was followed to a 200", status, name)
+			} else if apiErr := (*APIError)(nil); !errors.As(err, &apiErr) || apiErr.Status != status {
+				t.Errorf("%d %s: error = %v", status, name, err)
+			}
+		}
+		if given.CheckRedirect != nil {
+			t.Errorf("%d: WithHTTPClient changed the given client", status)
+		}
+		redirector.Close()
+	}
+	if n := leaked.Load(); n != 0 {
+		t.Errorf("the API secret reached the redirect target %d times", n)
 	}
 }

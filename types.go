@@ -134,6 +134,22 @@ type Track struct {
 	Muted  bool        `json:"muted"`
 	// Moderation is "off", "clear", "flagged" or "unavailable"; empty when not reported.
 	Moderation string `json:"moderation,omitempty"`
+	// Layers are the simulcast layers of a video track, lowest resolution
+	// first. Empty for audio, for video sent as a single layer (screen
+	// share, most WHIP encoders) and when the layers are not known.
+	Layers []TrackLayer `json:"layers,omitempty"`
+}
+
+// TrackLayer is one simulcast layer of a video track.
+type TrackLayer struct {
+	// RID is "q" (quarter), "h" (half) or "f" (full resolution).
+	RID string `json:"rid"`
+	// Width and Height are pixels, zero when not known. The publisher's
+	// encoder may scale a layer down at any time.
+	Width  int `json:"width,omitempty"`
+	Height int `json:"height,omitempty"`
+	// Active: the publisher is sending this layer now.
+	Active bool `json:"active"`
 }
 
 // Participant is a participant of an active room.
@@ -153,6 +169,19 @@ type MuteParticipantRequest struct {
 	Muted bool `json:"muted"`
 	// Sources limits the change to these sources. Empty means all.
 	Sources []TrackSource `json:"sources,omitempty"`
+}
+
+// SendMessageRequest is the body of POST /v1/rooms/{room}/messages.
+type SendMessageRequest struct {
+	// Payload is the message, at most 4096 bytes of UTF-8. The server does
+	// not read it.
+	Payload string `json:"payload"`
+	// Topic sorts messages on the receiving side: 1-64 characters of
+	// A-Z a-z 0-9 _ . : - Empty leaves it out.
+	Topic string `json:"topic,omitempty"`
+	// To names 1-16 identities that receive the message. nil means everybody
+	// in the room; an empty, non-nil slice is refused by the server.
+	To []string `json:"to,omitzero"`
 }
 
 // UsagePoint is one period of a usage report.
@@ -184,7 +213,8 @@ type FreeTier struct {
 	// The per-meter included minutes are zero: the free tier is an amount
 	// (AllowanceUSD) against which every meter counts at its price.
 	ParticipantMinutesIncluded int64 `json:"participantMinutesIncluded"`
-	// ParticipantMinutesUsed counts every room class (audio, 720p, 1080p).
+	// ParticipantMinutesUsed counts every room class (audio, 720p, 1080p,
+	// 2160p).
 	ParticipantMinutesUsed    int64 `json:"participantMinutesUsed"`
 	ModerationMinutesIncluded int64 `json:"moderationMinutesIncluded"`
 	ModerationMinutesUsed     int64 `json:"moderationMinutesUsed"`
@@ -192,13 +222,49 @@ type FreeTier struct {
 	// UsedUSD is the period's usage at the published prices, in US dollars
 	// with cents ("12.34"); empty if the server did not send it.
 	UsedUSD string `json:"usedUsd,omitempty"`
-	// AllowanceUSD is the free allowance of the period ("100.00").
+	// AllowanceUSD is the free allowance of the period: BaseAllowanceUSD
+	// plus AlphaCreditUSD ("300.00").
 	AllowanceUSD string `json:"allowanceUsd,omitempty"`
+	// BaseAllowanceUSD is the base free allowance of the period ("100.00").
+	BaseAllowanceUSD string `json:"baseAllowanceUsd,omitempty"`
+	// AlphaCreditUSD is the beta credit of the period ("200.00" for a period
+	// that starts during the beta, "0.00" after).
+	AlphaCreditUSD string `json:"alphaCreditUsd,omitempty"`
+	// CreditsAvailableUSD is what the account's valid credits (coupons and
+	// credits granted by purpleUMe) still hold now.
+	CreditsAvailableUSD string `json:"creditsAvailableUsd,omitempty"`
+	// CreditsUsedUSD is what credits paid for in this period.
+	CreditsUsedUSD string `json:"creditsUsedUsd,omitempty"`
+	// BillableUSD is the real-time estimate of the usage this period bills
+	// beyond the allowance, the plan credit and credits (paid plans; "0.00"
+	// on the Free plan). Plan fees are not included; the invoice is the
+	// authority.
+	BillableUSD string `json:"billableUsd,omitempty"`
+	// SpendingLimitUSD is the spending limit of a Pro or Business account
+	// for the period (billed usage, without plan fees); empty when no limit
+	// applies.
+	SpendingLimitUSD string `json:"spendingLimitUsd,omitempty"`
+	// SpendingLimitReached: the Pro or Business account's billed usage
+	// reached its spending limit; new joins are refused until the next
+	// billing period or until the limit is raised.
+	SpendingLimitReached bool `json:"spendingLimitReached,omitempty"`
 	// AllowanceExceeded: the account is on the Free plan and used up the
-	// allowance; new joins are refused until PeriodEnd or a payment card.
+	// allowance and its credits; new joins are refused until PeriodEnd, a
+	// new credit or a paid plan.
 	AllowanceExceeded bool `json:"allowanceExceeded,omitempty"`
-	// Pro: the account has a payment card on file; no allowance applies.
+	// Pro: the account is on a paid plan (Pro, Business or Enterprise); the
+	// allowance is not enforced (the spending limit is, on Pro and
+	// Business). The field keeps its earlier name.
 	Pro bool `json:"pro,omitempty"`
+	// Plan is "free", "pro", "business" or "enterprise"; empty when the
+	// server did not send it.
+	Plan string `json:"plan,omitempty"`
+	// PlanCreditUSD is the usage the plan covers in this period ("200.00"
+	// on Business); empty without a plan credit.
+	PlanCreditUSD string `json:"planCreditUsd,omitempty"`
+	// PlanCreditUsedUSD is the real-time estimate of what the plan credit
+	// paid in this period; empty without a plan credit.
+	PlanCreditUsedUSD string `json:"planCreditUsedUsd,omitempty"`
 }
 
 // UsageReport is the reply of GET /v1/usage.
@@ -346,6 +412,10 @@ type ModerationSettings struct {
 	FailMode              FailMode      `json:"failMode"`
 	AllowTokenOverride    bool          `json:"allowTokenOverride"`
 	AllowRemoteProcessing bool          `json:"allowRemoteProcessing"`
+	// AllowDistillation lets embeddings (feature vectors, never images)
+	// derived from the project's video train the first-stage classifier
+	// (default false).
+	AllowDistillation bool `json:"allowDistillation"`
 	// AllowExternalProcessing lets frames the first stage finds suspicious
 	// go to the external moderation service of the second stage (default
 	// true). Nil when the server did not send it (an older server).
@@ -363,6 +433,9 @@ type ModerationSettingsPatch struct {
 	Mode                  *ModerationMode                         `json:"mode,omitempty"`
 	AllowTokenOverride    *bool                                   `json:"allowTokenOverride,omitempty"`
 	AllowRemoteProcessing *bool                                   `json:"allowRemoteProcessing,omitempty"`
+	// AllowDistillation: true lets embeddings (never images) derived from
+	// the project's video train the first-stage classifier.
+	AllowDistillation *bool `json:"allowDistillation,omitempty"`
 	// AllowExternalProcessing: false keeps every frame in-house (the first
 	// stage alone decides, which is less accurate).
 	AllowExternalProcessing *bool `json:"allowExternalProcessing,omitempty"`

@@ -44,8 +44,9 @@ type ParticipantEventData struct {
 	Room        RoomRef        `json:"room"`
 	Participant ParticipantRef `json:"participant"`
 	// Reason is set on participant.left: left, kicked, banned, replaced,
-	// timeout, room_closed, account_suspended, moderation, server_restart.
-	// Newer servers may send reasons this SDK does not know yet.
+	// timeout, room_closed, account_suspended, moderation, server_restart,
+	// free_allowance_exhausted (a Free account's allowance is used up and
+	// its room was closed). Newer servers may send reasons this SDK does not know yet.
 	Reason string `json:"reason,omitempty"`
 	// DurationSeconds is set on participant.left.
 	DurationSeconds *int64 `json:"durationSeconds,omitempty"`
@@ -80,14 +81,17 @@ type ModerationAvailabilityData struct {
 // FreeTierThresholdData is the data of usage.free_tier_threshold.
 type FreeTierThresholdData struct {
 	// Meter is "free_allowance" (the free tier, an amount: Used and
-	// Included are then micro-dollars) or a meter name.
+	// Included are then micro-dollars), "spending_limit" (Pro and Business
+	// plans: Used is the billed usage and Included the spending limit, both
+	// micro-dollars) or a meter name.
 	Meter string `json:"meter"`
 	// Percent is 80 or 100.
 	Percent  int   `json:"percent"`
 	Used     int64 `json:"used"`
 	Included int64 `json:"included"`
 	// UsedUSD and AllowanceUSD are the dollars of a "free_allowance" event
-	// ("80.00", "100.00").
+	// (usage and allowance, "80.00", "300.00") or of a "spending_limit"
+	// event (billed usage and the limit).
 	UsedUSD      string `json:"usedUsd,omitempty"`
 	AllowanceUSD string `json:"allowanceUsd,omitempty"`
 	// PeriodStart is the start of the billing period the free tier is

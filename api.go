@@ -175,6 +175,19 @@ func (s *RoomsService) ListAll(ctx context.Context, p *ListRoomsParams) iter.Seq
 	})
 }
 
+// SendMessage sends a small message to the participants who have messages
+// open. They receive it without a sender. It is not stored: nobody gets it
+// later. The code is CodeNotFound when the room is not open or none of req.To
+// is in it. After CodeUnavailable or a network error the message may have been
+// delivered, so it is not sent again automatically.
+func (s *RoomsService) SendMessage(ctx context.Context, room string, req SendMessageRequest, p *RegionParams) error {
+	path, err := roomPath(room)
+	if err != nil {
+		return err
+	}
+	return s.c.do(ctx, call{method: http.MethodPost, path: path + "/messages", query: p.query(), body: req})
+}
+
 // Get returns an active room.
 func (s *RoomsService) Get(ctx context.Context, room string, p *RegionParams) (*Room, error) {
 	path, err := roomPath(room)

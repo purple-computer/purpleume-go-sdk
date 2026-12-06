@@ -1,14 +1,15 @@
 # purpleUMe server SDK for Go
 
-> **HS256 tokens are no longer accepted (since 2026-12-05).** Do not use `WithAlgorithm(purpleume.AlgHS256)`; the default, EdDSA, works. The next release removes the option.
-
 Server SDK for [purpleUMe](https://purpleume.com), real-time video with built-in video moderation.
 
-It does three things, none of which touch media:
+It does three things, none of which touches media:
 
 - **mint connection tokens** locally, without a network call,
 - **call the REST API** (rooms, participants, usage, webhooks, events, moderation),
 - **verify webhook deliveries** and give you typed events.
+
+To join a room from Go and send and receive audio and video there, use the module
+[`rtc`](rtc/README.md) next to it.
 
 Use it on your server only. The API key secret (`pum_sk_...`) must never reach a browser or a
 mobile app; those use the client SDKs with a token minted here.
@@ -20,7 +21,7 @@ mobile app; those use the client SDKs with a token minted here.
 
 ## Status
 
-Preview release (`v0.1.0-beta.0`). The API may still change before `v1`; breaking changes are
+Preview release (`v0.1.0-beta.1`). The API may still change before `v1`; breaking changes are
 listed in the release notes.
 
 ## Install
@@ -63,8 +64,10 @@ reported by `Mint` (and `minter.KeyID()` is empty), so the constructor can be ch
 | `Room`, `Identity` | Required |
 | `Region` | Normally left empty: it then is `purpleume.DefaultRegion` (`"global"`), purpleUMe places the room, and the client connects to `wss://global.rtc.purpleume.com/rtc`. A locally signed token never falls back to the project's default region. `client.Regions.List` lists the regions, each with its `Edges` (users normally connect through one) and its `Cores` (`global`: Fremont, Amsterdam; a cover the client SDKs connect to only when no edge can be used) |
 | `TTL` | Lifetime, whole seconds. Expiry does not disconnect a participant who already joined |
-| `Grants` | `Publish`, `Subscribe` (`*bool`) and `Sources`. Everything omitted is allowed. A non-nil empty `Sources` allows no source at all |
+| `Grants` | `Publish`, `Subscribe`, `Message` (`*bool`) and `Sources`. Everything omitted is allowed. A non-nil empty `Sources` allows no source at all. `Message` allows sending messages to the room (receiving needs no grant) |
 | `Moderation` | Overrides the project's moderation default for this participant's video, if the project allows overrides |
+| `MaxResolution` | The room's maximum resolution: `ResolutionAudio`, `Resolution720p` (the default when empty), `Resolution1080p` (Business plan) or `Resolution2160p` (4K, Enterprise plan). The first participant fixes the room's class; a value above the project's plan is refused when joining |
+| `ModerationMode` | The room's moderation mode: `ModerationModeAuto` (one frame every 1-5 seconds) or `ModerationModeFixed` (one frame every second, paid plans). Empty keeps the project's setting. Honoured only if the project allows token overrides; the first participant fixes the room's mode |
 | `JTI`, `Now` | Token id and issue time. For tests; by default a fresh ULID and the current time |
 
 A viewer who may watch but not publish:
@@ -160,6 +163,7 @@ A nil params pointer, or an empty `Region`, means the project's default region.
 | `client.Rooms.List(ctx, params)`, `.ListAll(ctx, params)` | `GET /v1/rooms` |
 | `client.Rooms.Get(ctx, room, params)` | `GET /v1/rooms/{room}` |
 | `client.Rooms.Close(ctx, room, params)` | `DELETE /v1/rooms/{room}` |
+| `client.Rooms.SendMessage(ctx, room, SendMessageRequest{Payload: …}, params)` | `POST /v1/rooms/{room}/messages` |
 | `client.Participants.List(ctx, room, params)`, `.ListAll(ctx, room, params)` | `GET /v1/rooms/{room}/participants` |
 | `client.Participants.Remove(ctx, room, identity, params)` | `DELETE /v1/rooms/{room}/participants/{identity}` |
 | `client.Participants.Mute(ctx, room, identity, req, params)` | `POST .../participants/{identity}/mute` |
@@ -181,7 +185,7 @@ Client options:
 | Option | Default | |
 | --- | --- | --- |
 | `WithBaseURL(url)` | `https://api.purpleume.com` | `http://` is accepted for loopback hosts only, unless `WithInsecureHTTP()` |
-| `WithHTTPClient(hc)` | a new `http.Client` | Inject your own (proxy, instrumentation, transport) |
+| `WithHTTPClient(hc)` | a new `http.Client` | Inject your own (proxy, instrumentation, transport). A copy is used and it does not follow redirects |
 | `WithTimeout(d)` | 30 s | Time limit of one attempt; the context bounds the whole call |
 | `WithMaxRetries(n)` | 2 | `0` disables retries |
 | `WithUserAgent(s)` | | Appended to `purpleume-go/<version>` |
@@ -297,7 +301,9 @@ The documented REST codes are the `Code*` constants (`purpleume.ErrorCodes()` li
 `CodeModerationUnavailable`, `CodePaymentMethodRequired`, `CodeWebhookDisabled` (409: test send or
 resend to a disabled endpoint) and `CodeInternal`. The API may add codes: `APIError.Code` keeps an
 unknown code exactly as sent (`purpleume.IsKnownErrorCode` is then false), so decide on it by
-`APIError.Status`.
+`APIError.Status`. A response the SDK cannot read (a 2xx that is not the documented JSON, or a body
+larger than 16 MiB) is an `*APIError` with `CodeInvalidResponse` and the response's status, as in the
+Node and Python SDKs; it is not retried.
 
 The API secret is never logged and never part of an error; printing a `*Client` or a
 `*TokenMinter` (`%v`, `%+v`, `%#v`) shows the key id, not the secret.
@@ -308,14 +314,15 @@ What is retried automatically (at most `WithMaxRetries` times, default 2):
 | --- | --- | --- |
 | `429` | every method (the request was not processed) | `Retry-After`; if it exceeds 60 s the error is returned instead |
 | `5xx`, transport error, attempt timeout | `GET`, `DELETE`, `PATCH`, and the two `POST`s that are safe to repeat: `Tokens.Create` and `Participants.Mute` | 0.5 s, 1 s, 2 s ... capped at 8 s, with jitter; at least `Retry-After` if the response has one |
-| other `4xx` | never | |
+| other `4xx`, redirects (`3xx`) | never | |
 
 `Webhooks.Create`, `Webhooks.RotateSecret`, `Webhooks.Test` and `Webhooks.ResendDelivery` are
 **not** repeated after a `5xx` or a transport error, because the first attempt may have taken
 effect (a second endpoint, a second rotation that discards the first new secret, a duplicate
 delivery). After such an error, look before trying again (`Webhooks.List`, `ListDeliveries`).
 
-Cancelling the context ends a call at once, including the waits between retries.
+Cancelling the context ends a call at once, including the waits between retries (also the wait
+a `429` asked for): the error is then the context's.
 
 ## Example
 
@@ -330,17 +337,15 @@ curl 'http://localhost:3000/token?room=standup&identity=user-42'
 ## Notes on the token format
 
 Tokens are EdDSA (Ed25519) JWTs. The signing key is not the API key secret but an Ed25519 key
-derived from it: `verifyKey = HMAC-SHA256(secret, "rtc-token-v1")`, then the 32-byte seed
-`HMAC-SHA256(verifyKey, "rtc-token-ed25519-v1")` (`purpleume.DeriveSigningKey`). purpleUMe's media
+derived from it: `keyMaterial = HMAC-SHA256(secret, "rtc-token-v1")` (`purpleume.DeriveTokenKeyMaterial`),
+then the 32-byte seed `HMAC-SHA256(keyMaterial, "rtc-token-ed25519-v1")` (`purpleume.DeriveSigningKey`).
+The key material signs tokens: keep it as secret as the API secret. `DeriveVerifyKey` is its
+deprecated old name and will be removed in a later version. purpleUMe's media
 servers hold only the public key (`minter.PublicKey()`), which verifies tokens but cannot create
 them. The key id (`key_<ULID>`) in `kid` and `iss` is taken from the secret
 (`pum_sk_<ULID>_<random>`). Ed25519 signatures are deterministic, so for a given input the SDK
 produces exactly the bytes the purpleUMe server and the Node and Python SDKs produce (same claim
 order, same JSON escaping). `Name` and `Metadata` must be valid UTF-8.
-
-`minter.WithAlgorithm(purpleume.AlgHS256)` signs the legacy HS256 format (HMAC-SHA256 with
-`verifyKey`). **The platform no longer accepts it (since 2026-12-05): such tokens are refused when
-joining a room.** Use the default.
 
 ## Development
 
