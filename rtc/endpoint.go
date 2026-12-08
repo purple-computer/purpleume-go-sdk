@@ -32,8 +32,9 @@ type endpoint struct {
 
 type measured struct {
 	endpoint
-	rtt  time.Duration
-	load float64
+	edgeID, pop string
+	rtt         time.Duration
+	load        float64
 }
 
 // chooseEndpoints returns where to connect, best first, always ending with
@@ -71,18 +72,19 @@ func (r *Room) chooseEndpoints(ctx context.Context, claims tokenClaims, exclude 
 			defer wg.Done()
 			if rtt, load, err := r.ping(ctx, c.ping); err == nil {
 				mu.Lock()
-				results = append(results, measured{endpoint{c.url, c.core}, rtt, load})
+				results = append(results, measured{endpoint{c.url, c.core}, c.id, c.pop, rtt, load})
 				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
-	return append(rank(results), endpoint{url: home}), nil
+	return append(rank(results, claims.Room), endpoint{url: home}), nil
 }
 
-// rank orders measured endpoints: edges by score, overloaded ones only when
-// there is nothing else, then cores by round-trip time.
-func rank(results []measured) []endpoint {
+// rank orders measured endpoints: edges by location and the room's place in
+// it (rankEdges), overloaded ones only when there is nothing else, then cores
+// by round-trip time.
+func rank(results []measured, room string) []endpoint {
 	var edges, cores []measured
 	for _, m := range results {
 		if m.core {
@@ -95,10 +97,16 @@ func rank(results []measured) []endpoint {
 		edges = slices.DeleteFunc(edges, func(m measured) bool { return m.load >= overloadedPct })
 	}
 	score := func(m measured) time.Duration { return m.rtt + time.Duration(m.load*float64(loadWeight)) }
-	sort.SliceStable(edges, func(i, j int) bool { return score(edges[i]) < score(edges[j]) })
+	placed := make([]placedEdge, len(edges))
+	for i, m := range edges {
+		placed[i] = placedEdge{m.edgeID, m.pop, float64(score(m))}
+	}
 	sort.SliceStable(cores, func(i, j int) bool { return cores[i].rtt < cores[j].rtt })
 	var out []endpoint
-	for _, m := range append(edges, cores...) {
+	for _, i := range rankEdges(placed, room) {
+		out = append(out, edges[i].endpoint)
+	}
+	for _, m := range cores {
 		out = append(out, m.endpoint)
 	}
 	return out
@@ -107,6 +115,7 @@ func rank(results []measured) []endpoint {
 type candidateEndpoint struct {
 	url, ping string
 	core      bool
+	id, pop   string // edges only
 }
 
 func (r *Room) listEndpoints(ctx context.Context, region string) (cands []candidateEndpoint, home string) {
@@ -115,6 +124,8 @@ func (r *Room) listEndpoints(ctx context.Context, region string) (cands []candid
 		base = defaultAPIURL
 	}
 	type node struct {
+		ID      string `json:"id"`
+		Pop     string `json:"pop"`
 		RTCURL  string `json:"rtcUrl"`
 		PingURL string `json:"pingUrl"`
 		Status  string `json:"status"`
@@ -156,7 +167,11 @@ func (r *Room) listEndpoints(ctx context.Context, region string) (cands []candid
 		add := func(n node, core bool, statuses ...string) {
 			u, err := signalingURL(n.RTCURL)
 			if err == nil && n.PingURL != "" && (n.Status == "" || slices.Contains(statuses, n.Status)) {
-				cands = append(cands, candidateEndpoint{u, n.PingURL, core})
+				c := candidateEndpoint{url: u, ping: n.PingURL, core: core}
+				if !core {
+					c.id, c.pop = n.ID, n.Pop
+				}
+				cands = append(cands, c)
 			}
 		}
 		for _, n := range reg.Edges {

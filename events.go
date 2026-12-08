@@ -46,7 +46,9 @@ type ParticipantEventData struct {
 	// Reason is set on participant.left: left, kicked, banned, replaced,
 	// timeout, room_closed, account_suspended, moderation, server_restart,
 	// free_allowance_exhausted (a Free account's allowance is used up and
-	// its room was closed). Newer servers may send reasons this SDK does not know yet.
+	// its room was closed), spending_limit (a Pro or Business account stayed
+	// at its spending limit and its room was closed). Newer servers may send
+	// reasons this SDK does not know yet.
 	Reason string `json:"reason,omitempty"`
 	// DurationSeconds is set on participant.left.
 	DurationSeconds *int64 `json:"durationSeconds,omitempty"`
@@ -76,6 +78,36 @@ type ModerationFlaggedData struct {
 type ModerationAvailabilityData struct {
 	FailMode      FailMode `json:"failMode"`
 	AffectedRooms *int64   `json:"affectedRooms,omitempty"`
+}
+
+// ModerationPausedData is the data of moderation.paused: the account's
+// moderation stopped. No video is analysed; with fail mode "open" it keeps
+// flowing, with "closed" the server holds it back.
+type ModerationPausedData struct {
+	Account string `json:"account"`
+	// Reason is "quota" (a Free account has used the billing period's free
+	// moderation minutes or its free allowance) or "review" (its sign-up is
+	// being reviewed). Newer servers may send reasons this SDK does not know.
+	Reason string `json:"reason"`
+	// Room is the room the pause was noticed in; nil for the account as a
+	// whole. A pause covers every room of the account.
+	Room *RoomRef `json:"room"`
+	// ResumesAt is when moderation resumes by itself (the next billing
+	// period, with "quota"); nil when not known.
+	ResumesAt *time.Time `json:"resumesAt"`
+	// UsedMinutes and LimitMinutes are the moderation minutes used and the
+	// monthly limit, when the reason is a limit of minutes.
+	UsedMinutes  *int64 `json:"usedMinutes,omitempty"`
+	LimitMinutes *int64 `json:"limitMinutes,omitempty"`
+}
+
+// ModerationResumedData is the data of moderation.resumed.
+type ModerationResumedData struct {
+	Account string `json:"account"`
+	// Reason is the reason of the pause that ended.
+	Reason string `json:"reason"`
+	// Room is nil for the account as a whole.
+	Room *RoomRef `json:"room"`
 }
 
 // FreeTierThresholdData is the data of usage.free_tier_threshold.
@@ -144,6 +176,16 @@ func (e *Event) ModerationFlaggedData() (*ModerationFlaggedData, error) {
 // moderation.recovered event.
 func (e *Event) ModerationAvailabilityData() (*ModerationAvailabilityData, error) {
 	return dataAs[ModerationAvailabilityData](e, EventModerationUnavailable, EventModerationRecovered)
+}
+
+// ModerationPausedData returns the data of a moderation.paused event.
+func (e *Event) ModerationPausedData() (*ModerationPausedData, error) {
+	return dataAs[ModerationPausedData](e, EventModerationPaused)
+}
+
+// ModerationResumedData returns the data of a moderation.resumed event.
+func (e *Event) ModerationResumedData() (*ModerationResumedData, error) {
+	return dataAs[ModerationResumedData](e, EventModerationResumed)
 }
 
 // FreeTierThresholdData returns the data of a usage.free_tier_threshold event.

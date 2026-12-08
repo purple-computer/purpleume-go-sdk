@@ -71,6 +71,9 @@ func idPath(prefix, field, id string) (string, error) {
 // at the first error, which it yields with the zero item.
 func paginate[T any](cursor string, fetch func(cursor string) (*Page[T], error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
+		// Every cursor already followed: one that comes back (A, B, A) would
+		// go round for ever.
+		seen := map[string]bool{cursor: true}
 		for {
 			page, err := fetch(cursor)
 			if err != nil {
@@ -83,10 +86,10 @@ func paginate[T any](cursor string, fetch func(cursor string) (*Page[T], error))
 					return
 				}
 			}
-			// The second test guards against a cursor that does not advance.
-			if page.NextCursor == "" || page.NextCursor == cursor {
+			if page.NextCursor == "" || seen[page.NextCursor] {
 				return
 			}
+			seen[page.NextCursor] = true
 			cursor = page.NextCursor
 		}
 	}
@@ -207,7 +210,7 @@ func (s *RoomsService) Close(ctx context.Context, room string, p *RegionParams) 
 	if err != nil {
 		return err
 	}
-	return s.c.do(ctx, call{method: http.MethodDelete, path: path, query: p.query()})
+	return s.c.do(ctx, call{method: http.MethodDelete, path: path, query: p.query(), goneIsDone: true})
 }
 
 // ------------------------------------------------------------ participants
@@ -269,13 +272,16 @@ func (s *ParticipantsService) Remove(ctx context.Context, room, identity string,
 		return err
 	}
 	q := url.Values{}
+	ban := p != nil && p.Ban
 	if p != nil {
 		setIf(q, "region", p.Region)
-		if p.Ban {
+		if ban {
 			q.Set("ban", "true")
 		}
 	}
-	return s.c.do(ctx, call{method: http.MethodDelete, path: path, query: q})
+	// A 404 after an uncertain try means it did the kick, but not that a ban
+	// was written: with Ban the 404 is returned as it is.
+	return s.c.do(ctx, call{method: http.MethodDelete, path: path, query: q, goneIsDone: !ban})
 }
 
 // Mute stops (Muted true) or resumes forwarding a participant's tracks.
@@ -378,7 +384,7 @@ func (s *WebhooksService) Delete(ctx context.Context, webhookID string) error {
 	if err != nil {
 		return err
 	}
-	return s.c.do(ctx, call{method: http.MethodDelete, path: path})
+	return s.c.do(ctx, call{method: http.MethodDelete, path: path, goneIsDone: true})
 }
 
 // RotateSecret returns a new signing secret. For 24 hours deliveries are

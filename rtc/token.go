@@ -3,6 +3,7 @@ package rtc
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 type tokenClaims struct {
 	Region string  `json:"region"`
+	Room   string  `json:"room"`
 	Exp    float64 `json:"exp"`
 }
 
@@ -41,6 +43,8 @@ func (c tokenClaims) expired(now time.Time) bool {
 func regionURL(region string) string { return "wss://" + region + ".rtc.purpleume.com/rtc?v=1" }
 
 // signalingURL is a server address in the form that is dialled (wss://host/rtc?v=1).
+// Plain ws:// (or http://) is accepted for a loopback host only: the join
+// message carries the token. The REST client draws the same line.
 func signalingURL(s string) (string, error) {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
@@ -54,6 +58,9 @@ func signalingURL(s string) (string, error) {
 	case "ws", "wss":
 	default:
 		return "", errf(CodeInvalidRequest, "the server URL must start with wss:// or https://")
+	}
+	if u.Scheme == "ws" && !isLoopback(u.Hostname()) {
+		return "", errf(CodeInvalidRequest, "the server URL must use wss:// (ws:// is accepted for loopback hosts only)")
 	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path = "/rtc"
@@ -74,4 +81,13 @@ func dataURL(signaling string) string {
 	u.Path = strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), "/rtc") + "/data"
 	u.RawQuery = "v=1"
 	return u.String()
+}
+
+// isLoopback reports whether host is localhost or a loopback address.
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

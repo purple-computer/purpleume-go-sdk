@@ -78,6 +78,9 @@ type RegionEdge struct {
 	Name    string `json:"name"`
 	RTCURL  string `json:"rtcUrl"`
 	PingURL string `json:"pingUrl"`
+	// Pop is the location of the edge ("nrt"). The participants of a room
+	// take the same edge of a location. Empty from older servers.
+	Pop string `json:"pop,omitempty"`
 }
 
 // RegionCore is a core of a region (global: Fremont, Amsterdam), where rooms
@@ -291,6 +294,8 @@ const (
 	EventModerationFlagged     EventType = "moderation.flagged"
 	EventModerationUnavailable EventType = "moderation.unavailable"
 	EventModerationRecovered   EventType = "moderation.recovered"
+	EventModerationPaused      EventType = "moderation.paused"
+	EventModerationResumed     EventType = "moderation.resumed"
 	EventFreeTierThreshold     EventType = "usage.free_tier_threshold"
 	EventWebhookTest           EventType = "webhook.test"
 )

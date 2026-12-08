@@ -73,12 +73,14 @@ type Publication struct {
 	source Source
 
 	// guarded by room.mu
-	muted   bool
-	paused  bool
-	gone    bool
-	layers  []Layer
-	quality Quality
-	mod     Moderation
+	muted bool
+	// own tracks only: who holds the mute
+	mutedByServer, mutedByPublisher bool
+	paused                          bool
+	gone                            bool
+	layers                          []Layer
+	quality                         Quality
+	mod                             Moderation
 }
 
 // SID is the id of the track.
@@ -95,6 +97,27 @@ func (p *Publication) Muted() bool {
 	p.room.mu.Lock()
 	defer p.room.mu.Unlock()
 	return p.muted
+}
+
+// MutedByServer reports whether the server has muted this own track (the
+// REST API, for example a host muting a participant). Only the server can
+// lift it: Room.SetMuted(track, false) fails with CodeForbidden meanwhile.
+// Muted is true as well. Always false for the tracks of others.
+func (p *Publication) MutedByServer() bool {
+	p.room.mu.Lock()
+	defer p.room.mu.Unlock()
+	return p.mutedByServer
+}
+
+// MutedByPublisher reports whether the program has muted this own track
+// itself (Room.SetMuted). It is kept apart from MutedByServer: an own track
+// the server has muted can be muted too, and then stays muted when the
+// server lifts its mute. Muted is MutedByPublisher || MutedByServer. Always
+// false for the tracks of others.
+func (p *Publication) MutedByPublisher() bool {
+	p.room.mu.Lock()
+	defer p.room.mu.Unlock()
+	return p.mutedByPublisher
 }
 
 // Paused reports whether the server holds back this subscribed video because
@@ -118,6 +141,19 @@ func (p *Publication) Moderation() Moderation {
 	p.room.mu.Lock()
 	defer p.room.mu.Unlock()
 	return p.mod
+}
+
+// ModerationPause says why the account's moderation is paused; nil unless
+// Moderation().State is ModerationPaused. A paused track is not analysed and
+// not concealed: its video flows.
+func (p *Publication) ModerationPause() *ModerationPause {
+	p.room.mu.Lock()
+	defer p.room.mu.Unlock()
+	if p.mod.Pause == nil {
+		return nil
+	}
+	c := *p.mod.Pause
+	return &c
 }
 
 // Concealed reports whether the picture must not be shown as it is now: it was
@@ -172,11 +208,14 @@ func parseFailMode(s string) FailMode {
 	return FailOpen
 }
 
-func parseModeration(state, action string) Moderation {
-	m := Moderation{State: ModerationState(state)}
+// parseModeration reads the moderation of a track object.
+func parseModeration(t *wireTrack) Moderation {
+	m := Moderation{State: ModerationState(t.Moderation)}
 	switch m.State {
 	case ModerationFlagged:
-		m.Action = parseAction(action)
+		m.Action = parseAction(t.ModerationAction)
+	case ModerationPaused:
+		m.Pause = t.ModerationPause.pause()
 	case ModerationClear, ModerationUnavailable:
 	default:
 		m.State = ModerationOff

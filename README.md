@@ -21,7 +21,7 @@ mobile app; those use the client SDKs with a token minted here.
 
 ## Status
 
-Preview release (`v0.1.0-beta.1`). The API may still change before `v1`; breaking changes are
+Preview release (`v0.1.0-beta.2`). The API may still change before `v1`; breaking changes are
 listed in the release notes.
 
 ## Install
@@ -265,6 +265,8 @@ Event types and their data accessors (each returns an error for an event of anot
 | `track.published`, `track.unpublished` | `TrackData()` |
 | `moderation.flagged` | `ModerationFlaggedData()` |
 | `moderation.unavailable`, `moderation.recovered` | `ModerationAvailabilityData()` |
+| `moderation.paused` | `ModerationPausedData()` (`Reason` `quota` / `review`, `ResumesAt` may be nil; no video is analysed; it keeps flowing with fail mode `open`) |
+| `moderation.resumed` | `ModerationResumedData()` |
 | `usage.free_tier_threshold` | `FreeTierThresholdData()` (billing period in `PeriodStart` / `PeriodEnd`; `Event.Region` is nil) |
 | `webhook.test` | `WebhookTestData()` |
 
@@ -320,6 +322,10 @@ What is retried automatically (at most `WithMaxRetries` times, default 2):
 **not** repeated after a `5xx` or a transport error, because the first attempt may have taken
 effect (a second endpoint, a second rotation that discards the first new secret, a duplicate
 delivery). After such an error, look before trying again (`Webhooks.List`, `ListDeliveries`).
+
+`Rooms.Close`, `Participants.Remove` (without `Ban`) and `Webhooks.Delete` return nil when a retry
+gets `404` after a `5xx` or a transport error: the first attempt did the work. A `404` at the first
+attempt, or after a kick with `Ban` (the ban may not have been written), is returned as `not_found`.
 
 Cancelling the context ends a call at once, including the waits between retries (also the wait
 a `429` asked for): the error is then the context's.

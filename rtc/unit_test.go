@@ -40,6 +40,8 @@ func TestURLs(t *testing.T) {
 		"http://127.0.0.1:8080/":    "ws://127.0.0.1:8080/rtc?v=1",
 		"wss://x.example/rtc?v=1":   "wss://x.example/rtc?v=1",
 		"wss://x.example/a/rtc?v=1": "wss://x.example/a/rtc?v=1",
+		"ws://localhost:8081/rtc":   "ws://localhost:8081/rtc?v=1",
+		"ws://[::1]:8081":           "ws://[::1]:8081/rtc?v=1",
 	} {
 		got, err := signalingURL(in)
 		if err != nil || got != want {
@@ -49,7 +51,8 @@ func TestURLs(t *testing.T) {
 			t.Errorf("%s: messages at %s", in, d)
 		}
 	}
-	for _, bad := range []string{"", "ftp://x", "x.example"} {
+	// Plain ws:// to anything but loopback would send the token in the clear.
+	for _, bad := range []string{"", "ftp://x", "x.example", "ws://x.example/rtc", "http://192.0.2.1:8081", "ws://localhost.example"} {
 		if _, err := signalingURL(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -121,7 +124,7 @@ func TestOutletContinues(t *testing.T) {
 
 // TestPacerHoldsNoGoroutineWhenIdle: a pacer that is never closed (its room
 // ended, the program forgot Close) leaves no goroutine behind once it has
-// sent what it held (O3 S-20).
+// sent what it held.
 func TestPacerHoldsNoGoroutineWhenIdle(t *testing.T) {
 	track, err := NewLocalTrack(LocalTrackOptions{Codec: CodecOpus})
 	if err != nil {
@@ -447,7 +450,7 @@ func TestSimulcastBitrates(t *testing.T) {
 
 // A token of the old region "sjc" picks among the edges of "global" when the
 // list has no "sjc" entry (the server lists only "global"); a list that still
-// has "sjc" is used as it is (O3 S-15).
+// has "sjc" is used as it is.
 func TestSJCTokenUsesGlobalEdges(t *testing.T) {
 	list := func(ids ...string) string {
 		var data []string
@@ -482,5 +485,372 @@ func TestSJCTokenUsesGlobalEdges(t *testing.T) {
 				t.Errorf("candidates = %+v, want %s", cands, c.edge)
 			}
 		})
+	}
+}
+
+// muteRoom is a connected room with one published own microphone, TR_1.
+func muteRoom(t *testing.T) (*Room, *LocalTrack, *Publication, func() []Event) {
+	t.Helper()
+	ch := make(chan Event, 64)
+	r := &Room{log: slog.New(slog.DiscardHandler), pendingMutes: map[int64]pendingMute{}, earlyStatus: map[string]Moderation{},
+		modStatus: ModerationStatus{Available: true, FailMode: FailOpen}, state: StateConnected, conn: &signalConn{}}
+	r.local = &Participant{room: r, local: true, sid: "PA_L", identity: "me"}
+	r.events = newQueue(func(ev Event) { ch <- ev })
+	t.Cleanup(r.events.close)
+	mic, err := NewLocalTrack(LocalTrackOptions{Codec: CodecOpus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mic.claim()
+	mic.done = make(chan struct{})
+	r.locals = []*LocalTrack{mic}
+	r.establish(nil, mic, "TR_1")
+	r.outbox = nil
+	events := func() []Event {
+		r.emit(Reconnected{}) // the end
+		var got []Event
+		for ev := range ch {
+			if _, end := ev.(Reconnected); end {
+				return got
+			}
+			got = append(got, ev)
+		}
+		return got
+	}
+	return r, mic, mic.pub, events
+}
+
+func serverMute(t *testing.T, r *Room, muted bool) {
+	t.Helper()
+	if err := r.handle(r.conn, &peer{}, &wireMessage{Type: "trackMuted", ParticipantSID: "PA_L", TrackSID: "TR_1", Muted: muted}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func isCode(err error, code ErrorCode) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == code
+}
+
+func muteState(pub *Publication) [3]bool {
+	return [3]bool{pub.Muted(), pub.MutedByPublisher(), pub.MutedByServer()}
+}
+
+// The publisher's own mute and the server's are kept apart.
+func TestServerMuteKeptApart(t *testing.T) {
+	r, mic, pub, events := muteRoom(t)
+
+	serverMute(t, r, true)
+	if got := muteState(pub); got != [3]bool{true, false, true} {
+		t.Fatalf("server mute: %v", got)
+	}
+	// Unmuting while the server mutes is refused and changes nothing.
+	if err := r.SetMuted(mic, false); !isCode(err, CodeForbidden) {
+		t.Fatalf("unmute under a server mute: %v", err)
+	}
+	if len(r.outbox) != 0 || muteState(pub) != [3]bool{true, false, true} {
+		t.Fatalf("a refused unmute changed something: %d sent, %v", len(r.outbox), muteState(pub))
+	}
+	// Muting is said even while the server mutes: the server keeps it.
+	if err := r.SetMuted(mic, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.outbox) != 1 || muteState(pub) != [3]bool{true, true, true} {
+		t.Fatalf("own mute under a server mute: %d sent, %v", len(r.outbox), muteState(pub))
+	}
+	// The server lifts its mute; it still holds ours, so muted stays true.
+	serverMute(t, r, true)
+	if got := muteState(pub); got != [3]bool{true, true, false} {
+		t.Fatalf("after the lift: %v", got)
+	}
+	if !mic.silent.Load() {
+		t.Error("the track sends although the publisher muted it")
+	}
+	if err := r.SetMuted(mic, false); err != nil {
+		t.Fatal(err)
+	}
+	if muteState(pub) != [3]bool{false, false, false} || mic.silent.Load() {
+		t.Fatalf("own unmute: %v", muteState(pub))
+	}
+	got := events()
+	want := []Event{
+		TrackMuted{r.local, pub, true}, // the server's mute
+		TrackMuted{r.local, pub, true}, // the lift: who holds the mute changed
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("events %+v, want %+v", got, want)
+	}
+}
+
+// A lift that reaches the publisher with muted: true while the publisher has
+// unmuted since (its unmute was refused or lost) says the unmute again.
+func TestServerMuteLiftKeepsOwnUnmute(t *testing.T) {
+	r, mic, pub, _ := muteRoom(t)
+	serverMute(t, r, true)
+	r.outbox = nil
+	serverMute(t, r, true) // the lift; the server still holds a mute of the publisher's
+	if muteState(pub) != [3]bool{false, false, false} || mic.silent.Load() {
+		t.Fatalf("%v", muteState(pub))
+	}
+	if len(r.outbox) != 1 {
+		t.Errorf("%d sent, want the unmute", len(r.outbox))
+	}
+}
+
+// After a resume: a server mute stays the server's, and does not become the
+// publisher's; after a new session, a server mute is gone.
+func TestServerMuteAcrossReconnects(t *testing.T) {
+	r, mic, pub, _ := muteRoom(t)
+	r.reconcileLocal(nil, &wireTrack{SID: "TR_1", Kind: "audio", Muted: true, MutedBy: "server"})
+	if muteState(pub) != [3]bool{true, false, true} {
+		t.Fatalf("resume with a server mute: %v", muteState(pub))
+	}
+	if len(r.outbox) != 0 {
+		t.Errorf("the server's mute was said as the publisher's: %d sent", len(r.outbox))
+	}
+	r.reconcileLocal(nil, &wireTrack{SID: "TR_1", Kind: "audio", Muted: false})
+	if muteState(pub) != [3]bool{false, false, false} {
+		t.Fatalf("resume after the lift: %v", muteState(pub))
+	}
+
+	serverMute(t, r, true)
+	r.mu.Lock()
+	r.forgetPub(mic)
+	mic.serverMuted = false // what a new session does
+	r.applyMute(mic)
+	r.mu.Unlock()
+	r.establish(nil, mic, "TR_2")
+	if p := mic.pub; muteState(p) != [3]bool{false, false, false} || mic.silent.Load() {
+		t.Fatalf("new session: %v", muteState(p))
+	}
+}
+
+// "off": a change of the project's settings means the track is not moderated
+// any more.
+func TestTrackModerationOff(t *testing.T) {
+	r, _, _, events := muteRoom(t)
+	part := &Participant{room: r, sid: "PA_R", identity: "them"}
+	r.parts = []*Participant{part}
+	r.addPublications(part, &wireParticipant{SID: "PA_R", Identity: "them", Tracks: []wireTrack{{SID: "TR_V", Kind: "video", Source: "camera", Moderation: "flagged", ModerationAction: "blur"}}}, nil)
+	pub := part.find("TR_V")
+	if err := r.handle(nil, &peer{}, &wireMessage{Type: "trackModerationStatus", ParticipantSID: "PA_R", TrackSID: "TR_V", RawModeration: []byte(`"off"`), FailMode: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	if m := pub.Moderation(); m != (Moderation{State: ModerationOff}) {
+		t.Fatalf("moderation %+v", m)
+	}
+	// An outage leaves a track that is not moderated alone.
+	_ = r.handle(nil, &peer{}, &wireMessage{Type: "moderationStatus", Available: new(bool), FailMode: "closed"})
+	if m := pub.Moderation(); m.State != ModerationOff {
+		t.Fatalf("after an outage: %+v", m)
+	}
+	var got []Event
+	for _, ev := range events() {
+		if _, ok := ev.(TrackModerationChanged); ok {
+			got = append(got, ev)
+		}
+	}
+	if want := []Event{TrackModerationChanged{part, pub, Moderation{State: ModerationOff}}}; !slices.Equal(got, want) {
+		t.Errorf("events %+v, want %+v", got, want)
+	}
+}
+
+// modRoom is muteRoom with another participant, PA_R, who publishes the
+// camera TR_V as described by track.
+func modRoom(t *testing.T, track wireTrack) (*Room, *Participant, *Publication, func() []Event) {
+	t.Helper()
+	r, _, _, events := muteRoom(t)
+	r.moderated = true
+	part := &Participant{room: r, sid: "PA_R", identity: "them"}
+	r.parts = []*Participant{part}
+	track.SID, track.Kind, track.Source = "TR_V", "video", "camera"
+	r.addPublications(part, &wireParticipant{SID: "PA_R", Identity: "them", Tracks: []wireTrack{track}}, nil)
+	return r, part, part.find("TR_V"), events
+}
+
+func modMessage(t *testing.T, r *Room, m *wireMessage) {
+	t.Helper()
+	if m.ParticipantSID == "" {
+		m.ParticipantSID, m.TrackSID = "PA_R", "TR_V"
+	}
+	if err := r.handle(nil, &peer{}, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func moderationEvents(events func() []Event) []ModerationChanged {
+	var got []ModerationChanged
+	for _, ev := range events() {
+		if e, ok := ev.(ModerationChanged); ok {
+			got = append(got, e)
+		}
+	}
+	return got
+}
+
+// A paused account: the track is "paused" with the reason, nothing is
+// concealed, and "resumed" makes it "clear" again.
+func TestModerationPausedAndResumed(t *testing.T) {
+	r, part, pub, events := modRoom(t, wireTrack{Moderation: "clear"})
+	modMessage(t, r, parseMessage([]byte(`{"type":"moderation","trackSid":"TR_V","participantSid":"PA_R","state":"paused","reason":"quota","resumesAt":"2027-01-07T00:00:00Z"}`)))
+	at := time.Date(2027, 1, 7, 0, 0, 0, 0, time.UTC)
+	m := pub.Moderation()
+	if m.State != ModerationPaused || m.Pause == nil || m.Pause.Reason != "quota" || !m.Pause.ResumesAt.Equal(at) || m.Action != "" || m.FailMode != "" {
+		t.Fatalf("paused: %+v %+v", m, m.Pause)
+	}
+	if mp := pub.ModerationPause(); mp == nil || mp.Reason != "quota" || !mp.ResumesAt.Equal(at) {
+		t.Errorf("ModerationPause %+v", mp)
+	}
+	if pub.Concealed() {
+		t.Error("a paused track is concealed")
+	}
+	// With fail mode closed as well: the video of a paused track flows.
+	r.modStatus.FailMode = FailClosed
+	if pub.Concealed() {
+		t.Error("a paused track is concealed under fail mode closed")
+	}
+	modMessage(t, r, parseMessage([]byte(`{"type":"moderation","trackSid":"TR_V","participantSid":"PA_R","state":"resumed"}`)))
+	if m := pub.Moderation(); m.State != ModerationClear || m.Pause != nil {
+		t.Fatalf("resumed: %+v", m)
+	}
+	if pub.ModerationPause() != nil {
+		t.Error("ModerationPause after the resume")
+	}
+	got := moderationEvents(events)
+	if len(got) != 2 {
+		t.Fatalf("events %+v", got)
+	}
+	if e := got[0]; e.Participant != part || e.Publication != pub || e.State != ModerationPaused || e.Reason != "quota" || !e.ResumesAt.Equal(at) || e.Category != "" || e.Action != "" || e.IncidentID != "" {
+		t.Errorf("paused event %+v", e)
+	}
+	if e := got[1]; e.Publication != pub || e.State != ModerationResumed || e.Reason != "" || !e.ResumesAt.IsZero() {
+		t.Errorf("resumed event %+v", e)
+	}
+}
+
+// A reason this SDK does not know is passed on as it is; resumesAt may be absent.
+func TestModerationPausedUnknownReason(t *testing.T) {
+	r, _, pub, events := modRoom(t, wireTrack{Moderation: "clear"})
+	modMessage(t, r, &wireMessage{Type: "moderation", State: "paused", Reason: "something_new"})
+	if m := pub.Moderation(); m.State != ModerationPaused || m.Pause.Reason != "something_new" || !m.Pause.ResumesAt.IsZero() {
+		t.Fatalf("%+v %+v", m, m.Pause)
+	}
+	if got := moderationEvents(events); len(got) != 1 || got[0].Reason != "something_new" || !got[0].ResumesAt.IsZero() {
+		t.Errorf("events %+v", got)
+	}
+}
+
+// joined and trackPublished can describe a track as paused.
+func TestModerationPausedTrackObject(t *testing.T) {
+	r, part, pub, events := modRoom(t, wireTrack{Moderation: "paused", ModerationPause: &wirePause{Reason: "review"}})
+	if m := pub.Moderation(); m.State != ModerationPaused || m.Pause == nil || m.Pause.Reason != "review" || !m.Pause.ResumesAt.IsZero() || pub.Concealed() {
+		t.Fatalf("joined: %+v", m)
+	}
+	modMessage(t, r, parseMessage([]byte(`{"type":"trackPublished","participantSid":"PA_R","track":{"sid":"TR_S","kind":"video","source":"screen_share","moderation":"paused","moderationPause":{"reason":"quota","resumesAt":"2027-01-07T00:00:00Z"}}}`)))
+	screen := part.find("TR_S")
+	if screen == nil {
+		t.Fatal("trackPublished was not applied")
+	}
+	if m := screen.Moderation(); m.State != ModerationPaused || m.Pause == nil || m.Pause.Reason != "quota" || !m.Pause.ResumesAt.Equal(time.Date(2027, 1, 7, 0, 0, 0, 0, time.UTC)) || screen.Concealed() {
+		t.Fatalf("trackPublished: %+v %+v", m, m.Pause)
+	}
+	if got := moderationEvents(events); len(got) != 0 {
+		t.Errorf("a track object raised %+v", got)
+	}
+}
+
+// moderationStatus does not change a paused track; trackModerationStatus
+// replaces the pause.
+func TestModerationStatusLeavesPausedTrack(t *testing.T) {
+	r, _, pub, _ := modRoom(t, wireTrack{Moderation: "paused", ModerationPause: &wirePause{Reason: "quota"}})
+	modMessage(t, r, &wireMessage{Type: "moderationStatus", Available: new(bool), FailMode: "closed"})
+	if m := pub.Moderation(); m.State != ModerationPaused || m.Pause == nil || pub.Concealed() {
+		t.Fatalf("after available false: %+v", m)
+	}
+	yes := true
+	modMessage(t, r, &wireMessage{Type: "moderationStatus", Available: &yes, FailMode: "closed"})
+	if m := pub.Moderation(); m.State != ModerationPaused || m.Pause == nil {
+		t.Fatalf("after available true: %+v", m)
+	}
+	modMessage(t, r, &wireMessage{Type: "trackModerationStatus", RawModeration: []byte(`"unavailable"`), Reason: "codec", FailMode: "open"})
+	if m := pub.Moderation(); m.State != ModerationUnavailable || m.Pause != nil || m.Reason != "codec" {
+		t.Fatalf("after trackModerationStatus: %+v", m)
+	}
+}
+
+// A pause replaces a track's own reason for not being analysed.
+func TestModerationPausedClearsFailMode(t *testing.T) {
+	r, _, pub, _ := modRoom(t, wireTrack{Moderation: "clear"})
+	modMessage(t, r, &wireMessage{Type: "trackModerationStatus", RawModeration: []byte(`"unavailable"`), Reason: "codec", FailMode: "closed"})
+	if !pub.Concealed() {
+		t.Fatal("setup: the track should be concealed")
+	}
+	modMessage(t, r, &wireMessage{Type: "moderation", State: "paused", Reason: "quota"})
+	if m := pub.Moderation(); m.State != ModerationPaused || m.FailMode != "" || m.Reason != "" || pub.Concealed() {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// A state this SDK does not know is ignored; flagged and clear work as before.
+func TestModerationStatesUnchanged(t *testing.T) {
+	r, part, pub, events := modRoom(t, wireTrack{Moderation: "clear"})
+	modMessage(t, r, &wireMessage{Type: "moderation", State: "someday"})
+	if m := pub.Moderation(); m != (Moderation{State: ModerationClear}) {
+		t.Fatalf("unknown state: %+v", m)
+	}
+	modMessage(t, r, &wireMessage{Type: "moderation", State: "flagged", Category: "violence", Action: "blur", IncidentID: "in_1"})
+	if m := pub.Moderation(); m != (Moderation{State: ModerationFlagged, Action: ActionBlur}) || !pub.Concealed() {
+		t.Fatalf("flagged: %+v", m)
+	}
+	modMessage(t, r, &wireMessage{Type: "moderation", State: "clear"})
+	if m := pub.Moderation(); m != (Moderation{State: ModerationClear}) {
+		t.Fatalf("clear: %+v", m)
+	}
+	got := moderationEvents(events)
+	want := []ModerationChanged{
+		{Participant: part, Publication: pub, State: ModerationFlagged, Category: "violence", Action: ActionBlur, IncidentID: "in_1"},
+		{Participant: part, Publication: pub, State: ModerationClear, Action: ActionNotify},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("events %+v, want %+v", got, want)
+	}
+}
+
+// A pause for an own track whose sid the answer has not told yet is kept
+// until it has.
+func TestModerationPausedEarlyOwnTrack(t *testing.T) {
+	r, _, _, _ := muteRoom(t)
+	r.moderated = true
+	modMessage(t, r, &wireMessage{Type: "moderation", ParticipantSID: "PA_L", TrackSID: "TR_CAM", State: "paused", Reason: "quota", ResumesAt: "2027-01-07T00:00:00Z"})
+	cam, err := NewLocalTrack(LocalTrackOptions{Codec: CodecVP8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cam.claim()
+	cam.done = make(chan struct{})
+	r.locals = append(r.locals, cam)
+	r.establish(nil, cam, "TR_CAM")
+	if m := cam.pub.Moderation(); m.State != ModerationPaused || m.Pause == nil || m.Pause.Reason != "quota" {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// A kicked notice followed by a close that would be retried ends the room as
+// the notice's reason says.
+func TestKickedThenRetryableClose(t *testing.T) {
+	for reason, want := range map[string]DisconnectReason{
+		"kicked": ReasonKicked, "banned": ReasonKicked, "moderation": ReasonKicked, "new_reason": ReasonKicked,
+		"room_closed": ReasonRoomClosed, "replaced": ReasonReplaced,
+		"account_suspended": ReasonForbidden, "free_allowance_exhausted": ReasonForbidden, "spending_limit": ReasonForbidden,
+	} {
+		for _, code := range []int{closeAbnormal, 1001, 4408, 4002} {
+			e := classify(closeInfo{code: code, kicked: &wireMessage{Type: "kicked", Reason: reason, Message: "bye"}}, "lost")
+			if e.kind != actFinal || e.reason != want || e.err == nil || e.err.Reason != reason {
+				t.Errorf("%s then %d: %+v", reason, code, e)
+			}
+		}
+	}
+	if e := classify(closeInfo{code: closeAbnormal}, "lost"); e.kind != actResume {
+		t.Errorf("without a notice: %+v", e)
 	}
 }

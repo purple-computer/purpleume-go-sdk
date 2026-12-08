@@ -1,6 +1,9 @@
 package rtc
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Messages of the signaling protocol (docs/protocol.md), as far as a
 // participant reads them.
@@ -13,6 +16,8 @@ type wireTrack struct {
 	Moderation       string  `json:"moderation"`
 	ModerationAction string  `json:"moderationAction"`
 	Layers           []Layer `json:"layers"`
+	// With moderation "paused".
+	ModerationPause *wirePause `json:"moderationPause"`
 	// Only in joined.participant.tracks.
 	MutedBy            string `json:"mutedBy"`
 	ModerationFailMode string `json:"moderationFailMode"`
@@ -21,6 +26,24 @@ type wireTrack struct {
 
 func (t *wireTrack) ok() bool {
 	return t.SID != "" && t.Source != "" && (t.Kind == string(KindAudio) || t.Kind == string(KindVideo))
+}
+
+type wirePause struct {
+	Reason    string `json:"reason"`
+	ResumesAt string `json:"resumesAt"`
+}
+
+// pause returns the pause it describes. A resumesAt that is not RFC 3339 is
+// left out.
+func (w *wirePause) pause() *ModerationPause {
+	p := &ModerationPause{}
+	if w != nil {
+		p.Reason = w.Reason
+		if at, err := time.Parse(time.RFC3339, w.ResumesAt); err == nil {
+			p.ResumesAt = at
+		}
+	}
+	return p
 }
 
 type wireParticipant struct {
@@ -108,6 +131,7 @@ type wireMessage struct {
 	FailMode       string    `json:"failMode"`
 	ProcessedIn    string    `json:"processedIn"`
 	GraceMs        int64     `json:"graceMs"`
+	ResumesAt      string    `json:"resumesAt"`
 
 	// error, kicked
 	Code       string  `json:"code"`

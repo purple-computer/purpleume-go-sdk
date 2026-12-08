@@ -29,6 +29,30 @@ type ending struct {
 
 // classify says what a close code asks for (docs/protocol.md, section 6).
 func classify(c closeInfo, message string) ending {
+	// After a kicked notice the server is done with this session, whatever
+	// code the close then carries (a dropped socket gives 1006): the notice's
+	// reason says which code it meant.
+	if c.kicked != nil && classifyCode(c, message).kind != actFinal {
+		c.code = closeCodeForKicked(c.kicked.Reason)
+	}
+	return classifyCode(c, message)
+}
+
+// closeCodeForKicked is the close code that follows a kicked notice with
+// reason. An unknown reason counts as kicked (4000).
+func closeCodeForKicked(reason string) int {
+	switch reason {
+	case "room_closed":
+		return 4001
+	case "replaced":
+		return 4003
+	case "account_suspended", "free_allowance_exhausted", "spending_limit":
+		return 4403
+	}
+	return 4000
+}
+
+func classifyCode(c closeInfo, message string) ending {
 	e := ending{err: c.error(message), retryAfter: c.retryAfter()}
 	final := func(r DisconnectReason) ending {
 		e.kind, e.reason = actFinal, r

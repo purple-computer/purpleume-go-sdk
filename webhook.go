@@ -151,7 +151,9 @@ func VerifyWebhookSignature(body []byte, signatureHeader, secret string, opts *V
 
 // VerifyWebhook verifies the signature of a delivery and returns the event.
 // body is the raw request body, signatureHeader the Purpleume-Signature
-// header, secret the endpoint's signing secret ("whsec_...").
+// header, secret the endpoint's signing secret ("whsec_..."). Refuse a
+// request that carries the header more than once (len(r.Header.Values(
+// SignatureHeader)) != 1) instead of passing r.Header.Get: WebhookHandler does.
 //
 // Deliveries may repeat: de-duplicate on Event.ID.
 func VerifyWebhook(body []byte, signatureHeader, secret string, opts *VerifyOptions) (*Event, error) {
@@ -188,7 +190,13 @@ func WebhookHandler(secret string, handle func(ctx context.Context, ev *Event) e
 			http.Error(w, "cannot read body", http.StatusBadRequest)
 			return
 		}
-		ev, err := VerifyWebhook(body, r.Header.Get(SignatureHeader), secret, opts)
+		// Sent more than once, the header is refused like a missing one, as
+		// the Node and Python SDKs do: Header.Get would pick the first.
+		var header string
+		if values := r.Header.Values(SignatureHeader); len(values) == 1 {
+			header = values[0]
+		}
+		ev, err := VerifyWebhook(body, header, secret, opts)
 		if err != nil {
 			if errors.Is(err, ErrWebhookSecret) {
 				// Our misconfiguration, not the sender's fault: ask for a retry.

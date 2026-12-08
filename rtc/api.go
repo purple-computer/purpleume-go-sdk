@@ -88,8 +88,9 @@ type Options struct {
 	Reconnect        ReconnectPolicy
 	DisableReconnect bool
 
-	// URL overrides the server, for local development. The default is the
-	// nearest server of the token's region.
+	// URL overrides the server, for local development: wss:// or https://,
+	// or ws:// and http:// to a loopback host. The default is the nearest
+	// server of the token's region.
 	URL string
 	// DisableEdges connects to the region's URL without looking for a nearer server.
 	DisableEdges bool
@@ -189,11 +190,28 @@ type ModerationState string
 
 // Moderation states.
 const (
-	ModerationOff         ModerationState = "off"
+	ModerationOff         ModerationState = "off" // not moderated (audio, or not by the project's settings)
 	ModerationClear       ModerationState = "clear"
 	ModerationFlagged     ModerationState = "flagged"
 	ModerationUnavailable ModerationState = "unavailable" // not analysed now
+	// ModerationPaused: the account's moderation is paused (Moderation.Pause
+	// says why). The video flows and is not analysed; nothing is concealed.
+	ModerationPaused ModerationState = "paused"
+	// ModerationResumed is only the State of a ModerationChanged event: the
+	// pause has ended and the track is ModerationClear again.
+	ModerationResumed ModerationState = "resumed"
 )
+
+// ModerationPause says why the account's moderation is paused.
+type ModerationPause struct {
+	// Reason is "quota" (a Free account has used the billing period's free
+	// moderation) or "review" (its sign-up is being reviewed). Newer servers
+	// may send reasons this SDK does not know yet.
+	Reason string
+	// ResumesAt is when moderation is expected to resume (usually with
+	// "quota"); zero when not known.
+	ResumesAt time.Time
+}
 
 // ModerationAction is what the project does with a flagged track.
 type ModerationAction string
@@ -223,6 +241,8 @@ type Moderation struct {
 	// whole, is not analysed.
 	Reason   string
 	FailMode FailMode
+	// Pause is set exactly while State is ModerationPaused.
+	Pause *ModerationPause
 }
 
 // ModerationStatus is the state of the moderation service for this room.
@@ -284,7 +304,9 @@ type SubscriptionFailed struct {
 }
 
 // TrackMuted reports a mute or unmute, of others by anyone or of an own track
-// by the server (Participant.IsLocal).
+// by the server (Participant.IsLocal). For an own track it also fires when who
+// holds the mute changes (Publication.MutedByServer, MutedByPublisher) while
+// Muted stays the same.
 type TrackMuted struct {
 	Participant *Participant
 	Publication *Publication
@@ -299,19 +321,31 @@ type TrackPaused struct {
 	Paused      bool
 }
 
-// ModerationChanged reports that a video track was flagged or cleared. See
+// ModerationChanged reports that a video track was flagged or cleared, or
+// that the account's moderation was paused or resumed for it. See
 // Publication.Concealed for what a program that shows or records video has to do.
+//
+// With ModerationPaused the video is not analysed (with fail mode "open" it
+// keeps flowing, with "closed" the server holds it back) and is not
+// concealed; what to do with it (hold it back from public view, show
+// a notice, or let it play) is the program's choice. Category, Action and
+// IncidentID are empty for ModerationPaused and ModerationResumed.
 type ModerationChanged struct {
 	Participant *Participant
 	Publication *Publication
-	State       ModerationState // ModerationFlagged or ModerationClear
+	State       ModerationState // ModerationFlagged, ModerationClear, ModerationPaused or ModerationResumed
 	Category    string          // sexual, violence, dangerous
 	Action      ModerationAction
 	IncidentID  string
+	// Reason (quota, review, ...) and ResumesAt (zero when not known) are
+	// set with ModerationPaused.
+	Reason    string
+	ResumesAt time.Time
 }
 
 // TrackModerationChanged reports that one video track is not analysed any
-// more, or is again.
+// more, or is again, or that a change of the project's moderation settings
+// made it moderated or no longer moderated (ModerationOff).
 type TrackModerationChanged struct {
 	Participant *Participant
 	Publication *Publication

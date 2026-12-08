@@ -52,7 +52,7 @@ func (r *Room) addPublication(part *Participant, t *wireTrack, k *kept) {
 	}
 	pub := &Publication{
 		room: r, owner: part, sid: t.SID, kind: Kind(t.Kind), source: Source(t.Source),
-		muted: t.Muted, layers: t.Layers, quality: QualityAuto, mod: parseModeration(t.Moderation, t.ModerationAction),
+		muted: t.Muted, layers: t.Layers, quality: QualityAuto, mod: parseModeration(t),
 	}
 	want := r.opts.Subscribe == SubscribeAll || (r.opts.Subscribe == SubscribeAudio && pub.kind == KindAudio)
 	if k != nil {
@@ -176,11 +176,11 @@ func (r *Room) applyFresh(m *wireMessage) {
 		if t.pub != nil {
 			r.forgetPub(t)
 		}
-		// A mute by the server was about the old track.
-		if t.serverMuted {
-			t.serverMuted = false
-			r.setLocalMuted(t, false)
-		}
+		// A mute by the server was about the old track, and is not the
+		// publisher's: the publisher's own mute stands and is said with the
+		// new publication.
+		t.serverMuted = false
+		r.applyMute(t)
 	}
 	for i := range m.Participants {
 		w := &m.Participants[i]
@@ -233,7 +233,7 @@ func (r *Room) applyResumed(conn *signalConn, m *wireMessage) {
 				pub.muted = t.Muted
 				r.emit(TrackMuted{part, pub, t.Muted})
 			}
-			pub.layers, pub.mod = t.Layers, parseModeration(t.Moderation, t.ModerationAction)
+			pub.layers, pub.mod = t.Layers, parseModeration(t)
 		}
 		r.addPublications(part, w, nil) // leaves out the ones it knows
 	}
@@ -256,23 +256,32 @@ func (r *Room) reconcileLocal(conn *signalConn, w *wireTrack) {
 	if t == nil {
 		return
 	}
-	lifted := t.serverMuted && !w.Muted
-	t.serverMuted = w.Muted && w.MutedBy == "server"
-	switch {
-	case t.serverMuted || lifted:
-		if t.muted != w.Muted {
-			r.setLocalMuted(t, w.Muted)
-			r.emit(TrackMuted{r.local, pub, w.Muted})
+	// A mute by the server is the server's to lift; the publisher's own is
+	// the program's to state, and is kept apart from the server's.
+	muted, sid := t.muted, w.SID
+	if w.Muted && w.MutedBy == "server" {
+		t.serverMuted = true
+		// The server takes the publisher's mute while it mutes the track too;
+		// ours may have been lost with the connection.
+		if muted {
+			r.post(func() { conn.send(map[string]any{"type": "mute", "trackSid": sid, "muted": true}) })
 		}
-	case t.muted != w.Muted:
-		// Our last word was lost with the connection: say it again.
-		muted, sid := t.muted, w.SID
-		r.post(func() { conn.send(map[string]any{"type": "mute", "trackSid": sid, "muted": muted}) })
+	} else {
+		// An unknown mutedBy counts as the publisher's. A server mute from
+		// before the drop was lifted during it.
+		t.serverMuted = false
+		if muted != w.Muted {
+			// Our last word was lost with the connection: say it again.
+			r.post(func() { conn.send(map[string]any{"type": "mute", "trackSid": sid, "muted": muted}) })
+		}
+	}
+	if r.applyMute(t) {
+		r.emit(TrackMuted{r.local, pub, pub.muted})
 	}
 	if pub.kind != KindVideo || w.Moderation == "" {
 		return
 	}
-	mod := parseModeration(w.Moderation, w.ModerationAction)
+	mod := parseModeration(w)
 	if mod.State == ModerationUnavailable && w.ModerationFailMode != "" {
 		mod.FailMode, mod.Reason = parseFailMode(w.ModerationFailMode), w.ModerationReason
 	}

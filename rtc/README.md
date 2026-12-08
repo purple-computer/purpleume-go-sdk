@@ -8,7 +8,7 @@ with everyone in the room.
 It is a module of its own, so that programs that only mint tokens or call the REST API do not pull in
 a WebRTC stack. Go 1.24 or later; pure Go, no cgo.
 
-Preview release (`rtc/v0.1.0-beta.0`). The API may still change before `v1`.
+Preview release (`rtc/v0.1.0-beta.1`). The API may still change before `v1`.
 
 ```sh
 go get github.com/purple-computer/purpleume-go-sdk
@@ -161,6 +161,19 @@ A program that shows, records or forwards video asks `Publication.Concealed()` f
 leaves the picture out while it is true. With the action `blur` the media keeps arriving, because
 viewers blur it on their screens; a recording has no such screen.
 
+`TrackModerationChanged` with `ModerationOff` says that a change of the project's moderation
+settings no longer moderates the track; `Concealed()` is then false.
+
+When the account's moderation is paused (`reason` `quota`: a Free account has used the billing
+period's free moderation; `review`: its sign-up is being reviewed), `ModerationChanged` comes with
+`State` `ModerationPaused`, `Reason` and `ResumesAt` (zero when not known), and the track's
+`Moderation().State` is `ModerationPaused` with `Publication.ModerationPause()` set and
+`Concealed()` false. No video is analysed: with fail mode `open` it keeps flowing, and what to do
+with it (hold it back from public view, show a notice, or let it play) is the program's choice;
+with `closed` the server forwards no video that has not been analysed.
+`ModerationChanged` with `ModerationResumed` ends the pause; the track is `ModerationClear` again.
+Tracks of others that are paused when this program joins are `ModerationPaused` without an event.
+
 ## Interruptions
 
 A lost connection comes back by itself (`Reconnecting`, `Reconnected`). Own tracks keep working. If
@@ -176,7 +189,19 @@ example a network that blocks UDP without a TURN server), the waits grow and the
 
 When the server removed the participant, `Disconnected.Err` is an `*rtc.Error` whose `Reason` says
 why: `kicked`, `banned` or `moderation`, `room_closed`, `replaced`, `account_suspended`, or
-`free_allowance_exhausted` (a Free account without a payment card has used up its allowance).
+`free_allowance_exhausted` (a Free account has used up its allowance), or `spending_limit` (a Pro or
+Business account stayed at its spending limit). Once the server has said so, a close that would
+otherwise be retried (the connection dropping before the close frame) ends the room the same way.
+
+## Mute
+
+`room.SetMuted(track, true)` mutes an own track: nothing written to it is sent. When the server mutes
+it (the REST API, for example a host), `Publication.MutedByServer()` is true and only the server can
+lift it: `SetMuted(track, false)` fails with `CodeForbidden` and changes nothing. The program's own
+mute is kept apart (`Publication.MutedByPublisher()`): muting works while the server mutes the
+track, and the track then stays muted when the server lifts its mute. `Muted()` is true while either
+holds. A new session (`Reconnected.Resumed` false) does not turn the server's mute into the
+program's.
 
 ## Network
 

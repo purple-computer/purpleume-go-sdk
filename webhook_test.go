@@ -252,6 +252,27 @@ func TestEventTypedData(t *testing.T) {
 		t.Errorf("ModerationAvailabilityData = %+v, %v", avail, err)
 	}
 
+	ev = sign(env("moderation.paused", `null`, `{"account":"acct_1","reason":"quota","room":{"name":"standup","sid":"rm_1"},"resumesAt":"2027-01-07T00:00:00Z","usedMinutes":60,"limitMinutes":60}`))
+	paused, err := ev.ModerationPausedData()
+	if err != nil || paused.Account != "acct_1" || paused.Reason != "quota" || paused.Room == nil || paused.Room.SID != "rm_1" ||
+		paused.ResumesAt == nil || !paused.ResumesAt.Equal(time.Date(2027, 1, 7, 0, 0, 0, 0, time.UTC)) ||
+		paused.UsedMinutes == nil || *paused.UsedMinutes != 60 || paused.LimitMinutes == nil || *paused.LimitMinutes != 60 {
+		t.Errorf("ModerationPausedData = %+v, %v", paused, err)
+	}
+	ev = sign(env("moderation.paused", `null`, `{"account":"acct_1","reason":"something_new","room":null,"resumesAt":null}`))
+	paused, err = ev.ModerationPausedData()
+	if err != nil || paused.Reason != "something_new" || paused.Room != nil || paused.ResumesAt != nil || paused.UsedMinutes != nil {
+		t.Errorf("ModerationPausedData without a room = %+v, %v", paused, err)
+	}
+	if _, err := ev.ModerationResumedData(); err == nil {
+		t.Error("ModerationResumedData on moderation.paused succeeded")
+	}
+	ev = sign(env("moderation.resumed", `null`, `{"account":"acct_1","reason":"review","room":null}`))
+	resumed, err := ev.ModerationResumedData()
+	if err != nil || resumed.Account != "acct_1" || resumed.Reason != "review" || resumed.Room != nil {
+		t.Errorf("ModerationResumedData = %+v, %v", resumed, err)
+	}
+
 	ev = sign(env("usage.free_tier_threshold", `null`, `{"meter":"participant_minutes","percent":80,"used":8000,"included":10000,"periodStart":"2026-10-31T09:30:00Z","periodEnd":"2026-11-30T09:30:00Z"}`))
 	if ev.Region != nil {
 		t.Errorf("region = %v, want nil", *ev.Region)
@@ -311,6 +332,15 @@ func TestWebhookHandler(t *testing.T) {
 	}
 	if rec := post(http.MethodPost, body, ""); rec.Code != http.StatusBadRequest {
 		t.Errorf("no signature: %d", rec.Code)
+	}
+	// The header twice, even with a good signature first: refused.
+	twice := httptest.NewRequest(http.MethodPost, "/webhooks/purpleume", strings.NewReader(body))
+	twice.Header.Add(SignatureHeader, sig)
+	twice.Header.Add(SignatureHeader, "t=1,v1=00")
+	twiceRec := httptest.NewRecorder()
+	h.ServeHTTP(twiceRec, twice)
+	if twiceRec.Code != http.StatusBadRequest {
+		t.Errorf("two signature headers: %d", twiceRec.Code)
 	}
 	stale := SignWebhook(time.Now().Add(-10*time.Minute), []byte(body), whSecret)
 	if rec := post(http.MethodPost, body, stale); rec.Code != http.StatusBadRequest {

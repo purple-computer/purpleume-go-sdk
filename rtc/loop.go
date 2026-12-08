@@ -400,8 +400,11 @@ func (r *Room) establish(conn *signalConn, t *LocalTrack, sid string) {
 			return
 		}
 		r.forgetPub(t)
+		// A mute by the server was about the old track; the server says so
+		// again for the new one if it still holds one.
+		t.serverMuted = false
 	}
-	pub := &Publication{room: r, owner: r.local, sid: sid, kind: t.kind, source: t.source, muted: t.muted, quality: QualityAuto}
+	pub := &Publication{room: r, owner: r.local, sid: sid, kind: t.kind, source: t.source, quality: QualityAuto}
 	pub.mod.State = ModerationOff
 	if t.kind == KindVideo && r.moderated {
 		pub.mod.State = ModerationClear
@@ -414,6 +417,7 @@ func (r *Room) establish(conn *signalConn, t *LocalTrack, sid string) {
 	}
 	delete(r.earlyStatus, sid)
 	t.pub = pub
+	r.applyMute(t)
 	r.local.pubs = append(r.local.pubs, pub)
 	if t.muted { // the new session does not know
 		r.post(func() { conn.send(map[string]any{"type": "mute", "trackSid": sid, "muted": true}) })
@@ -466,13 +470,12 @@ func (r *Room) handle(conn *signalConn, p *peer, m *wireMessage) error {
 		if pub == nil {
 			return nil
 		}
-		changed := pub.muted != m.Muted
-		pub.muted = m.Muted
-		if t := r.localTrack(pub); t != nil { // only the server tells us about our own
-			r.setLocalMuted(t, m.Muted)
-			t.serverMuted = m.Muted
+		if t := r.localTrack(pub); t != nil {
+			r.ownTrackMuted(conn, t, m.Muted)
+			return nil
 		}
-		if changed {
+		if pub.muted != m.Muted {
+			pub.muted = m.Muted
 			r.emit(TrackMuted{part, pub, m.Muted})
 		}
 	case "subscriptionPaused", "subscriptionResumed":
@@ -488,15 +491,7 @@ func (r *Room) handle(conn *signalConn, p *peer, m *wireMessage) error {
 			}
 		}
 	case "moderation":
-		part, pub := r.find(m)
-		if state := ModerationState(m.State); pub != nil && (state == ModerationFlagged || state == ModerationClear) {
-			action := parseAction(m.Action)
-			pub.mod = Moderation{State: state}
-			if state == ModerationFlagged {
-				pub.mod.Action = action
-			}
-			r.emit(ModerationChanged{part, pub, state, m.Category, action, m.IncidentID})
-		}
+		r.handleModeration(m)
 	case "moderationStatus":
 		r.modStatus = ModerationStatus{Available: m.Available == nil || *m.Available, FailMode: parseFailMode(m.FailMode), ProcessedIn: m.ProcessedIn}
 		// A recovery covers every track. Those that are still not analysed for
@@ -509,9 +504,9 @@ func (r *Room) handle(conn *signalConn, p *peer, m *wireMessage) error {
 		if pm, ok := r.pendingMutes[m.ReplyTo]; ok && m.ReplyTo != 0 {
 			delete(r.pendingMutes, m.ReplyTo)
 			if t := pm.track; slices.Contains(r.locals, t) && t.muted != pm.previous {
-				r.setLocalMuted(t, pm.previous)
-				if t.pub != nil {
-					r.emit(TrackMuted{r.local, t.pub, pm.previous})
+				t.muted = pm.previous
+				if r.applyMute(t) {
+					r.emit(TrackMuted{r.local, t.pub, t.pub.muted})
 				}
 			}
 			return nil
@@ -521,6 +516,28 @@ func (r *Room) handle(conn *signalConn, p *peer, m *wireMessage) error {
 		}
 	}
 	return nil
+}
+
+// ownTrackMuted applies trackMuted for an own track. Only the server reports
+// own tracks, and only when its own mute changed (the REST API); muted is the
+// effective state. So a message while the server mutes the track is the lift,
+// even with muted true: the server then still holds the publisher's mute.
+func (r *Room) ownTrackMuted(conn *signalConn, t *LocalTrack, muted bool) {
+	if !muted || t.serverMuted {
+		t.serverMuted = false
+		// The server still holds a mute of the publisher's that the program
+		// has lifted since (an unmute refused while the server muted the
+		// track, or lost with a connection): what the program chose stands.
+		if muted && !t.muted {
+			sid := t.pub.sid
+			r.post(func() { conn.send(map[string]any{"type": "mute", "trackSid": sid, "muted": false}) })
+		}
+	} else {
+		t.serverMuted = true
+	}
+	if r.applyMute(t) {
+		r.emit(TrackMuted{r.local, t.pub, t.pub.muted})
+	}
 }
 
 func (r *Room) find(m *wireMessage) (*Participant, *Publication) {
@@ -540,12 +557,57 @@ func (r *Room) localTrack(pub *Publication) *LocalTrack {
 	return nil
 }
 
+func (r *Room) handleModeration(m *wireMessage) {
+	part, pub := r.find(m)
+	switch state := ModerationState(m.State); state {
+	case ModerationFlagged, ModerationClear:
+		if pub == nil {
+			return
+		}
+		action := parseAction(m.Action)
+		pub.mod = Moderation{State: state}
+		if state == ModerationFlagged {
+			pub.mod.Action = action
+		}
+		r.emit(ModerationChanged{Participant: part, Publication: pub, State: state, Category: m.Category, Action: action, IncidentID: m.IncidentID})
+	case ModerationPaused:
+		// Not analysed: nothing to conceal here. With fail mode "open" the
+		// video flows on; with "closed" the server holds it back.
+		pause := (&wirePause{Reason: m.Reason, ResumesAt: m.ResumesAt}).pause()
+		mod := Moderation{State: ModerationPaused, Pause: pause}
+		if pub == nil {
+			// About an own track whose sid the answer has not told us yet.
+			if part == r.local && len(r.earlyStatus) < maxEarlyStatus {
+				r.earlyStatus[m.TrackSID] = mod
+			}
+			return
+		}
+		pub.mod = mod
+		r.emit(ModerationChanged{Participant: part, Publication: pub, State: state, Reason: pause.Reason, ResumesAt: pause.ResumesAt})
+	case ModerationResumed:
+		if pub == nil {
+			if part == r.local {
+				delete(r.earlyStatus, m.TrackSID)
+			}
+			return
+		}
+		// A track that was flagged when the pause began stays flagged until
+		// a verdict clears it.
+		if pub.mod.State != ModerationFlagged {
+			pub.mod = Moderation{State: ModerationClear}
+		}
+		r.emit(ModerationChanged{Participant: part, Publication: pub, State: state})
+	}
+}
+
 func (r *Room) handleTrackStatus(m *wireMessage) {
 	mod := Moderation{State: ModerationState(m.trackModeration())}
 	switch mod.State {
 	case ModerationUnavailable:
 		mod.Reason, mod.FailMode = m.Reason, parseFailMode(m.FailMode)
 	case ModerationClear, ModerationFlagged:
+	case ModerationOff:
+		// A change of the project's settings: the track is not moderated any more.
 	default:
 		return
 	}

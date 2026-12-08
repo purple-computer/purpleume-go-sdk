@@ -107,7 +107,7 @@ func fakeToken() string {
 
 // A session whose media never gets through is not joined again without end:
 // the failures in a row are counted over the sessions, the waits grow, and the
-// room ends with ReasonReconnectFailed after MaxAttempts (O3 S-01, S-02).
+// room ends with ReasonReconnectFailed after MaxAttempts.
 func TestMediaFailuresEndTheRoom(t *testing.T) {
 	defer func(d time.Duration) { mediaConnectTimeout = d }(mediaConnectTimeout)
 	mediaConnectTimeout = 300 * time.Millisecond

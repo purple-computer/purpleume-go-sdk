@@ -325,7 +325,10 @@ func (r *Room) forgetPub(t *LocalTrack) {
 }
 
 // SetMuted mutes or unmutes an own track. While it is muted nothing written to
-// it is sent. A track that the server has muted can only be unmuted there.
+// it is sent. A track that the server has muted can only be unmuted there:
+// unmuting it fails with CodeForbidden and changes nothing. Muting works
+// while the server mutes the track too, and the track then stays muted when
+// the server lifts its mute (Publication.MutedByPublisher).
 func (r *Room) SetMuted(track *LocalTrack, muted bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -338,7 +341,8 @@ func (r *Room) SetMuted(track *LocalTrack, muted bool) error {
 	if track.muted == muted {
 		return nil
 	}
-	r.setLocalMuted(track, muted)
+	track.muted = muted
+	r.applyMute(track)
 	if track.pub != nil && r.conn != nil {
 		// Without a connection it is said again after reconnecting.
 		conn, sid := r.conn, track.pub.sid
@@ -356,12 +360,19 @@ func (r *Room) SetMuted(track *LocalTrack, muted bool) error {
 	return nil
 }
 
-func (r *Room) setLocalMuted(t *LocalTrack, muted bool) {
-	t.muted = muted
+// applyMute makes an own track send, and its publication report, what the
+// publisher's mute and the server's together call for. It reports whether
+// the publication changed: muted, or who holds the mute. mu must be held.
+func (r *Room) applyMute(t *LocalTrack) bool {
+	muted := t.muted || t.serverMuted
 	t.silent.Store(muted)
-	if t.pub != nil {
-		t.pub.muted = muted
+	pub := t.pub
+	if pub == nil {
+		return false
 	}
+	changed := pub.muted != muted || pub.mutedByServer != t.serverMuted || pub.mutedByPublisher != t.muted
+	pub.muted, pub.mutedByServer, pub.mutedByPublisher = muted, t.serverMuted, t.muted
+	return changed
 }
 
 // post leaves something to send to the loop. mu must be held.

@@ -500,6 +500,20 @@ func TestPagination(t *testing.T) {
 		t.Errorf("stuck cursor: %d items, %d requests", n, len(s.requests()))
 	}
 
+	// A cursor that comes back (A, B, A) ends it too.
+	s, c = newStub(t,
+		reply{status: 200, body: `{"data":[` + room("a") + `],"nextCursor":"A"}`},
+		reply{status: 200, body: `{"data":[` + room("b") + `],"nextCursor":"B"}`},
+		reply{status: 200, body: `{"data":[` + room("c") + `],"nextCursor":"A"}`},
+	)
+	n = 0
+	for range c.Rooms.ListAll(ctx, nil) {
+		n++
+	}
+	if n != 3 || len(s.requests()) != 3 {
+		t.Errorf("cursor loop: %d items, %d requests", n, len(s.requests()))
+	}
+
 	// The other iterators page the same way.
 	s, c = newStub(t,
 		reply{status: 200, body: `{"data":[{"id":"whd_1"}],"nextCursor":"d2"}`},
@@ -840,6 +854,56 @@ func (f *failing) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("connection reset by peer")
 	}
 	return f.next.RoundTrip(r)
+}
+
+// the first try may have been applied before the 5xx or the transport
+// error; the 404 of the next one is that success.
+func TestNotFoundAfterAnUncertainDelete(t *testing.T) {
+	down := reply{status: 502, body: errEnvelope("internal", "x")}
+	notFound := reply{status: 404, body: errEnvelope("not_found", "Not found.")}
+	gone := map[string]func(c *Client) error{
+		"close a room":              func(c *Client) error { return c.Rooms.Close(ctx, "standup", nil) },
+		"remove a participant":      func(c *Client) error { return c.Participants.Remove(ctx, "standup", "u", nil) },
+		"delete a webhook endpoint": func(c *Client) error { return c.Webhooks.Delete(ctx, "wh_1") },
+	}
+	isNotFound := func(err error) bool {
+		var apiErr *APIError
+		return errors.As(err, &apiErr) && apiErr.Code == CodeNotFound
+	}
+	for name, run := range gone {
+		t.Run(name, func(t *testing.T) {
+			s, c := newStub(t, down, notFound)
+			noWait(c)
+			if err := run(c); err != nil || len(s.requests()) != 2 {
+				t.Fatalf("after a 5xx: %v, %d requests", err, len(s.requests()))
+			}
+			_, c = newStub(t, notFound)
+			if err := run(c); !isNotFound(err) {
+				t.Fatalf("a 404 at once: %v", err)
+			}
+		})
+	}
+	// After a 429 (not processed), and after a kick with a ban (the ban may not be written): still an error.
+	_, c := newStub(t, reply{status: 429, body: errEnvelope("rate_limited", "x")}, notFound)
+	noWait(c)
+	if err := c.Rooms.Close(ctx, "standup", nil); !isNotFound(err) {
+		t.Errorf("after a 429: %v", err)
+	}
+	_, c = newStub(t, down, notFound)
+	noWait(c)
+	if err := c.Participants.Remove(ctx, "standup", "u", &RemoveParticipantParams{Ban: true}); !isNotFound(err) {
+		t.Errorf("a kick with a ban: %v", err)
+	}
+	// After a transport error.
+	s, _ := newStub(t, notFound)
+	c, err := NewClient(testSecret, WithBaseURL(s.srv.URL), WithHTTPClient(&http.Client{Transport: &failing{fails: 1, next: http.DefaultTransport}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noWait(c)
+	if err := c.Rooms.Close(ctx, "standup", nil); err != nil {
+		t.Errorf("after a transport error: %v", err)
+	}
 }
 
 func TestNetworkErrorRetryPolicy(t *testing.T) {

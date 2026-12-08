@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the version of this SDK.
-const Version = "0.1.0-beta.1"
+const Version = "0.1.0-beta.2"
 
 // Client defaults.
 const (
@@ -233,6 +233,10 @@ type call struct {
 	safePost bool
 	// public requests carry no Authorization header.
 	public bool
+	// goneIsDone marks a DELETE whose end state is "it is not there": a 404
+	// after a try that may have gone through (a 5xx, a transport error) means
+	// that try did it.
+	goneIsDone bool
 }
 
 func (cl call) repeatable() bool { return cl.method != http.MethodPost || cl.safePost }
@@ -259,6 +263,7 @@ func (c *Client) do(ctx context.Context, cl call) error {
 	if len(cl.query) > 0 {
 		target += "?" + cl.query.Encode()
 	}
+	uncertain := false // an earlier try may have been applied
 	for attempt := 0; ; attempt++ {
 		status, header, body, err := c.attempt(ctx, cl, target, payload)
 		last := attempt >= c.maxRetries
@@ -274,10 +279,14 @@ func (c *Client) do(ctx context.Context, cl call) error {
 			if last || !cl.repeatable() {
 				return fmt.Errorf("purpleume: %s %s: %w", cl.method, cl.path, err)
 			}
+			uncertain = true
 			if err := c.sleep(ctx, c.backoff(attempt)); err != nil {
 				return fmt.Errorf("purpleume: %s %s: %w", cl.method, cl.path, err)
 			}
 			continue
+		}
+		if status == http.StatusNotFound && uncertain && cl.goneIsDone {
+			return nil
 		}
 		if status >= 200 && status < 300 {
 			if cl.out == nil || status == http.StatusNoContent || len(body) == 0 {
@@ -301,6 +310,7 @@ func (c *Client) do(ctx context.Context, cl call) error {
 				wait = c.backoff(attempt)
 			}
 		case status >= 500 && cl.repeatable():
+			uncertain = true
 			wait = max(c.backoff(attempt), apiErr.RetryAfter)
 		default:
 			return apiErr
