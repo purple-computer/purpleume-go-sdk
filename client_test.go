@@ -219,10 +219,10 @@ func TestOperations(t *testing.T) {
 				return c.Participants.Mute(ctx, "standup", "user-42", MuteParticipantRequest{}, nil)
 			},
 			"POST", "/v1/rooms/standup/participants/user-42/mute", "", `{"muted":false}`},
-		{"getUsage", 200, `{"from":"2026-11-01","to":"2026-11-15","granularity":"month","data":[{"period":"2026-11","participantMinutes":12,"moderationMinutes":3}],"totals":{"participantMinutes":12,"moderationMinutes":3},"freeTier":{"periodStart":"2026-10-31T09:30:00Z","periodEnd":"2026-11-30T09:30:00Z","participantMinutesIncluded":10000,"participantMinutesUsed":12,"moderationMinutesIncluded":1000,"moderationMinutesUsed":3}}`,
+		{"getUsage", 200, `{"from":"2026-11-01","to":"2026-11-15","granularity":"month","data":[{"period":"2026-11","participantMinutes":12,"moderationMinutes":3,"meters":{"participant_minutes":8,"participant_minutes_1080p":4,"moderation_minutes":3}}],"totals":{"participantMinutes":12,"moderationMinutes":3,"meters":{"participant_minutes":8,"participant_minutes_1080p":4,"moderation_minutes":3}},"freeTier":{"periodStart":"2026-10-31T09:30:00Z","periodEnd":"2026-11-30T09:30:00Z","participantMinutesIncluded":10000,"participantMinutesUsed":12,"moderationMinutesIncluded":1000,"moderationMinutesUsed":3}}`,
 			func(c *Client) error {
 				u, err := c.Usage.Get(ctx, UsageParams{From: "2026-11-01", To: "2026-11-15", Granularity: "month", Region: "sjc"})
-				if err == nil && (u.Totals.ParticipantMinutes != 12 || len(u.Data) != 1 || u.FreeTier == nil || u.FreeTier.ParticipantMinutesIncluded != 10000 ||
+				if err == nil && (u.Totals.ParticipantMinutes != 12 || len(u.Data) != 1 || u.Data[0].Meters["participant_minutes_1080p"] != 4 || u.Totals.Meters["participant_minutes"] != 8 || u.FreeTier == nil || u.FreeTier.ParticipantMinutesIncluded != 10000 ||
 					!u.FreeTier.PeriodStart.Equal(time.Date(2026, 10, 31, 9, 30, 0, 0, time.UTC)) || !u.FreeTier.PeriodEnd.Equal(time.Date(2026, 11, 30, 9, 30, 0, 0, time.UTC))) {
 					t.Errorf("usage = %+v", u)
 				}

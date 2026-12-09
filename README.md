@@ -21,7 +21,7 @@ mobile app; those use the client SDKs with a token minted here.
 
 ## Status
 
-Preview release (`v0.1.0-beta.2`). The API may still change before `v1`; breaking changes are
+Preview release (`v0.1.0-beta.3`). The API may still change before `v1`; breaking changes are
 listed in the release notes.
 
 ## Install

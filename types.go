@@ -193,12 +193,24 @@ type UsagePoint struct {
 	Period             string `json:"period"`
 	ParticipantMinutes int64  `json:"participantMinutes"`
 	ModerationMinutes  int64  `json:"moderationMinutes"`
+	// Meters is the minutes by meter id, for the room classes and moderation
+	// modes ("participant_minutes", "participant_minutes_1080p",
+	// "participant_minutes_2160p", "participant_minutes_audio",
+	// "moderation_minutes", "moderation_fixed_minutes"). Meters without minutes
+	// are absent. They add up to ParticipantMinutes and ModerationMinutes.
+	Meters map[string]int64 `json:"meters,omitempty"`
 }
 
 // UsageTotals sums a usage report.
 type UsageTotals struct {
 	ParticipantMinutes int64 `json:"participantMinutes"`
 	ModerationMinutes  int64 `json:"moderationMinutes"`
+	// Meters is the minutes by meter id, for the room classes and moderation
+	// modes ("participant_minutes", "participant_minutes_1080p",
+	// "participant_minutes_2160p", "participant_minutes_audio",
+	// "moderation_minutes", "moderation_fixed_minutes"). Meters without minutes
+	// are absent. They add up to ParticipantMinutes and ModerationMinutes.
+	Meters map[string]int64 `json:"meters,omitempty"`
 }
 
 // FreeTier is the free allowance of the account in its current billing
