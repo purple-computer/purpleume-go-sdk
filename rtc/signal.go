@@ -60,7 +60,7 @@ func (r *Room) dialAndJoin(ctx context.Context, url, token string, resume *resum
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		info, e := dialFailure(resp, err)
+		info, e := dialFailure(url, resp, err)
 		return nil, nil, &joinError{info, e}
 	}
 	ws.SetReadLimit(maxFrame)

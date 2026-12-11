@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -186,8 +187,10 @@ func (c closeInfo) error(message string) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf("%s (close code %d)", message, c.code), Reason: reason}
 }
 
-// dialFailure is a WebSocket that did not open.
-func dialFailure(resp *http.Response, err error) (closeInfo, *Error) {
+// dialFailure is a WebSocket to rawURL that did not open. The message names
+// the host and the usual cause: where plain HTTPS passes, a proxy or a firewall
+// can still stop WebSocket connections. The cause stays wrapped in the error.
+func dialFailure(rawURL string, resp *http.Response, err error) (closeInfo, *Error) {
 	if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
 		e := errf(CodeRateLimited, "too many connections from this address")
 		if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil && s > 0 {
@@ -195,5 +198,10 @@ func dialFailure(resp *http.Response, err error) (closeInfo, *Error) {
 		}
 		return closeInfo{code: 4429}, e
 	}
-	return closeInfo{code: closeAbnormal, err: err}, wrapErr(CodeConnectionFailed, "the server could not be reached", err)
+	message := "the server could not be reached"
+	if u, perr := url.Parse(rawURL); perr == nil && u.Host != "" {
+		message += ": no WebSocket connection to " + u.Host
+	}
+	message += ". A proxy or a firewall may be blocking it"
+	return closeInfo{code: closeAbnormal, err: err}, wrapErr(CodeConnectionFailed, message, err)
 }

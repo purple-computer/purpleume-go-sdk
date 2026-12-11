@@ -31,6 +31,10 @@ const (
 
 var topicShape = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
+// openWait is how long a send waits for the connection of a session that is
+// being opened for the first time (#234). A variable so tests can shorten it.
+var openWait = 10 * time.Second
+
 // MessagesState is the state of the connection for messages.
 type MessagesState string
 
@@ -79,6 +83,10 @@ type SentMessage struct {
 // about who has read it. Messages are not stored: whoever is not connected
 // does not get them. After an error with CodeTimeout or CodeConnectionFailed
 // the message may have been delivered.
+//
+// Without an open connection for messages it fails with CodeNotConnected,
+// with one exception: while the connection is being opened for the first time
+// after joining, it waits for it, at most 10 s or until ctx is done.
 func (r *Room) SendMessage(ctx context.Context, payload string, opts *MessageOptions) (SentMessage, error) {
 	if r.msgs == nil {
 		return SentMessage{}, errf(CodeNotConnected, "messages are off; set Options.Messages")
@@ -111,6 +119,9 @@ type messages struct {
 	// active is closed while the call is connected. New attempts wait for it.
 	active chan struct{}
 	paused bool
+	// changed is closed and replaced whenever state, paused or stopped
+	// changes. Sends that wait for the connection to open watch it.
+	changed chan struct{}
 }
 
 // messageSession is the message connection of one participant session, over
@@ -131,6 +142,7 @@ type messageSession struct {
 	out        chan []byte // only while a socket is open
 	nextID     int64
 	pending    map[int64]chan messageReply
+	opened     bool // a socket of this session has been open once
 }
 
 type messageReply struct {
@@ -157,6 +169,7 @@ func newMessages(r *Room) *messages {
 	m := &messages{
 		room: r, state: MessagesOff, inbox: make(chan Message, incomingBuffer),
 		quit: make(chan struct{}), active: make(chan struct{}), paused: true,
+		changed: make(chan struct{}),
 	}
 	go func() {
 		for {
@@ -178,7 +191,21 @@ func (m *messages) setState(s MessagesState) {
 	if m.state != s && !m.stopped {
 		m.state = s
 		m.room.emit(MessagesStateChanged{s})
+		m.wake()
 	}
+}
+
+// wake tells sends that wait for the connection to look again. mu must be held.
+func (m *messages) wake() {
+	close(m.changed)
+	m.changed = make(chan struct{})
+}
+
+// opening: the connection of this session is being opened for the first
+// time (right after joined), and the call is there. mu must be held.
+func (m *messages) opening() bool {
+	s := m.session
+	return s != nil && !s.opened && s.out == nil && m.state == MessagesConnecting && !m.stopped && !m.paused
 }
 
 // update: the call is (again) connected at signalingURL as participant sid.
@@ -226,6 +253,7 @@ func (m *messages) pause() {
 	if !m.paused {
 		m.paused = true
 		m.active = make(chan struct{})
+		m.wake()
 	}
 }
 
@@ -237,6 +265,7 @@ func (m *messages) stop() {
 	}
 	m.endSession()
 	m.state, m.stopped = MessagesOff, true
+	m.wake()
 	close(m.quit)
 }
 
@@ -275,6 +304,26 @@ func (m *messages) send(ctx context.Context, payload string, o *MessageOptions) 
 	}
 	reply := make(chan messageReply, 1)
 	m.mu.Lock()
+	// Being opened for the first time in this session (right after joined):
+	// wait for it a moment rather than fail. After a break the send fails at
+	// once, as before (docs/data.md 6). Nothing was sent yet, so this cannot
+	// deliver a message twice.
+	if m.opening() {
+		wait := time.NewTimer(openWait)
+		defer wait.Stop()
+		for m.opening() {
+			changed := m.changed
+			m.mu.Unlock()
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				return SentMessage{}, ctx.Err()
+			case <-wait.C:
+				return SentMessage{}, errf(CodeNotConnected, "messages are not connected")
+			}
+			m.mu.Lock()
+		}
+	}
 	s := m.session
 	var (
 		id  int64
@@ -427,6 +476,7 @@ func (s *messageSession) connect() (code int, openFor time.Duration) {
 	}
 	s.out, s.nextID = out, 0
 	s.canSend = ready.CanSend == nil || *ready.CanSend
+	s.opened = true
 	s.m.setState(MessagesOpen)
 	s.m.mu.Unlock()
 

@@ -8,7 +8,7 @@ with everyone in the room.
 It is a module of its own, so that programs that only mint tokens or call the REST API do not pull in
 a WebRTC stack. Go 1.24 or later; pure Go, no cgo.
 
-Preview release (`rtc/v0.1.0-beta.1`). The API may still change before `v1`.
+Preview release (`rtc/v0.1.0-beta.2`). The API may still change before `v1`.
 
 ```sh
 go get github.com/purple-computer/purpleume-go-sdk

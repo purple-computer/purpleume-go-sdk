@@ -28,4 +28,4 @@
 package rtc
 
 // Version is the version of this module.
-const Version = "0.1.0-beta.1"
+const Version = "0.1.0-beta.2"
