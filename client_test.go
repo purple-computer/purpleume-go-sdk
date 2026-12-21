@@ -171,6 +171,15 @@ func TestOperations(t *testing.T) {
 				return err
 			},
 			"POST", "/v1/tokens", "", `{"room":"r","identity":"u"}`},
+		{"revokeAllTokens", 200, `{"tokensValidFrom":"2026-12-20T05:37:51Z"}`,
+			func(c *Client) error {
+				out, err := c.Tokens.RevokeAll(ctx)
+				if err == nil && !out.TokensValidFrom.Equal(time.Date(2026, 12, 20, 5, 37, 51, 0, time.UTC)) {
+					t.Errorf("revoked = %+v", out)
+				}
+				return err
+			},
+			"POST", "/v1/tokens/revoke-all", "", ""},
 		{"listRooms", 200, page,
 			func(c *Client) error {
 				_, err := c.Rooms.List(ctx, &ListRoomsParams{Region: "ams1", Cursor: "c 1", Limit: 10})
@@ -757,6 +766,10 @@ func TestServerErrorRetryPolicy(t *testing.T) {
 		}, 3},
 		{"POST tokens (safe)", func(c *Client) error {
 			_, err := c.Tokens.Create(ctx, TokenRequest{Room: "r", Identity: "u"})
+			return err
+		}, 3},
+		{"POST revoke tokens (safe)", func(c *Client) error {
+			_, err := c.Tokens.RevokeAll(ctx)
 			return err
 		}, 3},
 		{"POST message", func(c *Client) error {

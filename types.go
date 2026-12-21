@@ -43,6 +43,12 @@ type TokenResponse struct {
 	RTCURL string `json:"rtcUrl"`
 }
 
+// TokensRevoked is the reply of POST /v1/tokens/revoke-all.
+type TokensRevoked struct {
+	// TokensValidFrom: a token whose iat is before this instant is refused.
+	TokensValidFrom time.Time `json:"tokensValidFrom"`
+}
+
 // RegionStatus is the state of a region.
 type RegionStatus string
 

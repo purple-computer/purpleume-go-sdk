@@ -118,6 +118,21 @@ func (s *TokensService) Create(ctx context.Context, req TokenRequest) (*TokenRes
 	return &out, nil
 }
 
+// RevokeAll ends every connection token of the project issued so far,
+// whichever key signed it and whether the server or TokenMinter made it: a
+// join with a token issued before the returned TokensValidFrom is refused.
+// Participants already connected stay; close their rooms to end those
+// sessions too. Mint the next tokens at or after TokensValidFrom.
+func (s *TokensService) RevokeAll(ctx context.Context) (*TokensRevoked, error) {
+	var out TokensRevoked
+	// Safe to repeat: a repeat only returns the same or a later instant.
+	err := s.c.do(ctx, call{method: http.MethodPost, path: "/v1/tokens/revoke-all", out: &out, safePost: true})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ----------------------------------------------------------------- regions
 
 // RegionsService lists regions.

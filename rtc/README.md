@@ -6,7 +6,7 @@ systems. It receives and publishes encoded audio and video (Opus, VP8, H.264) an
 with everyone in the room.
 
 It is a module of its own, so that programs that only mint tokens or call the REST API do not pull in
-a WebRTC stack. Go 1.24 or later; pure Go, no cgo.
+a WebRTC stack. Go 1.26 or later; pure Go, no cgo.
 
 Preview release (`rtc/v0.1.0-beta.2`). The API may still change before `v1`.
 

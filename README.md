@@ -21,7 +21,7 @@ mobile app; those use the client SDKs with a token minted here.
 
 ## Status
 
-Preview release (`v0.1.0-beta.3`). The API may still change before `v1`; breaking changes are
+Preview release (`v0.1.0-beta.4`). The API may still change before `v1`; breaking changes are
 listed in the release notes.
 
 ## Install
@@ -159,6 +159,7 @@ A nil params pointer, or an empty `Region`, means the project's default region.
 | Call | HTTP |
 | --- | --- |
 | `client.Tokens.Create(ctx, req)` | `POST /v1/tokens` |
+| `client.Tokens.RevokeAll(ctx)` | `POST /v1/tokens/revoke-all` |
 | `client.Regions.List(ctx)` | `GET /v1/regions` (public: the secret is not sent) |
 | `client.Rooms.List(ctx, params)`, `.ListAll(ctx, params)` | `GET /v1/rooms` |
 | `client.Rooms.Get(ctx, room, params)` | `GET /v1/rooms/{room}` |
@@ -315,7 +316,7 @@ What is retried automatically (at most `WithMaxRetries` times, default 2):
 | Situation | Retried for | Wait |
 | --- | --- | --- |
 | `429` | every method (the request was not processed) | `Retry-After`; if it exceeds 60 s the error is returned instead |
-| `5xx`, transport error, attempt timeout | `GET`, `DELETE`, `PATCH`, and the two `POST`s that are safe to repeat: `Tokens.Create` and `Participants.Mute` | 0.5 s, 1 s, 2 s ... capped at 8 s, with jitter; at least `Retry-After` if the response has one |
+| `5xx`, transport error, attempt timeout | `GET`, `DELETE`, `PATCH`, and the three `POST`s that are safe to repeat: `Tokens.Create`, `Tokens.RevokeAll` and `Participants.Mute` | 0.5 s, 1 s, 2 s ... capped at 8 s, with jitter; at least `Retry-After` if the response has one |
 | other `4xx`, redirects (`3xx`) | never | |
 
 `Webhooks.Create`, `Webhooks.RotateSecret`, `Webhooks.Test` and `Webhooks.ResendDelivery` are

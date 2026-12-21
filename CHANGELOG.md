@@ -8,6 +8,13 @@ rooms (`github.com/purple-computer/purpleume-go-sdk/rtc`, tags `rtc/v0.1.0-beta.
 
 ## Server client
 
+### v0.1.0-beta.4 (2026-12-21)
+
+- `client.Tokens.RevokeAll` ends every connection token of the project issued
+  so far (`POST /v1/tokens/revoke-all`), tokens signed locally included. Participants who are
+  already connected stay connected. It is safe to repeat, so a server error or a broken
+  connection is retried.
+
 ### v0.1.0-beta.3 (2026-12-09)
 
 - The usage report's rows and totals carry `Meters`, the minutes by meter, as `GET /v1/usage`

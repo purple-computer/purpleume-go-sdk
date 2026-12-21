@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the version of this SDK.
-const Version = "0.1.0-beta.3"
+const Version = "0.1.0-beta.4"
 
 // Client defaults.
 const (
